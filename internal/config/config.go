@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -281,7 +282,21 @@ func (c *Config) merge(b []byte) error {
 	return nil
 }
 
+// ExpandHome replaces a leading ~ with the user's home directory.
+func ExpandHome(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(home, strings.TrimPrefix(p, "~"))
+}
+
 func (c *Config) fill() {
+	c.PromptsDir = ExpandHome(c.PromptsDir)
+	c.WorktreeRoot = ExpandHome(c.WorktreeRoot)
 	for _, name := range AllRoles {
 		r := c.Roles[name]
 		if r == nil {
