@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,9 @@ type Run struct {
 	Cfg *config.Config
 	// Log receives one-line progress messages (may be nil).
 	Log func(format string, args ...any)
+	// Verbose, if set, receives harness command lines, live agent output
+	// and check results.
+	Verbose io.Writer
 }
 
 // ErrStopped is returned by Loop when the run reaches a phase needing a human
@@ -351,6 +355,24 @@ func (r *Run) Step(ctx context.Context) error {
 	return nil
 }
 
+func (r *Run) echoChecks(label string, rs []CheckResult) {
+	if r.Verbose == nil {
+		return
+	}
+	for _, c := range rs {
+		status := "pass"
+		if c.ExitCode != 0 {
+			status = fmt.Sprintf("FAIL (exit %d)", c.ExitCode)
+		}
+		fmt.Fprintf(r.Verbose, "[%s] $ %s → %s\n", label, c.Command, status)
+		if c.ExitCode != 0 && strings.TrimSpace(c.Output) != "" {
+			pw := harness.NewPrefixWriter(r.Verbose, "["+label+"]   ")
+			_, _ = io.WriteString(pw, c.Output)
+			pw.Flush()
+		}
+	}
+}
+
 // rollbackInflight returns the run to the start of its current phase after a
 // hard interrupt. Phase and counters are untouched (they only change when a
 // phase completes), so only on-disk side effects need undoing.
@@ -436,7 +458,7 @@ func (r *Run) invoke(ctx context.Context, role, promptPath, output string, d pro
 	}
 	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
 	r.logf("running %s (m%03d a%d, budget %s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration)
-	res, err := harness.Run(ctx, r.Cfg, td, log)
+	res, err := harness.Run(ctx, r.Cfg, td, log, r.Verbose)
 	if err != nil {
 		return nil, err
 	}
@@ -581,6 +603,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 func (r *Run) verifyDone(ctx context.Context) error {
 	cmds := spec.ChecksBlock(readFile(r.P.Goal()))
 	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration)
+	r.echoChecks("goal check", rs)
 	_ = os.WriteFile(r.P.GoalChecks(), []byte(FormatChecks("Goal checks", rs, pass)), 0o644)
 	if r.S.Git {
 		_ = gitx.ResetHard(r.S.Workdir, "HEAD")
@@ -636,6 +659,7 @@ func (r *Run) stepCheck(ctx context.Context) error {
 		return fmt.Errorf("spec became invalid: %w", err)
 	}
 	rs, pass := RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration)
+	r.echoChecks("check", rs)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

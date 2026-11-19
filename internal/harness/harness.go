@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -77,7 +78,10 @@ type Result struct {
 
 // Run executes the role. stdout and stderr go to logPath. The process gets
 // its own process group so the whole tree is killed at the deadline.
-func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string) (*Result, error) {
+//
+// If echo is non-nil, the command line and the child's output are also
+// written to it, each output line prefixed with "[role] ".
+func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer) (*Result, error) {
 	role := cfg.Roles[d.Role]
 	argv, err := Render(cfg.CommandFor(d.Role), role.ExtraArgs, d)
 	if err != nil {
@@ -98,7 +102,14 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 	cmd.Dir = d.Workdir
 	cmd.Env = buildEnv(cfg, role, d)
 	cmd.Stdin = nil
-	cmd.Stdout, cmd.Stderr = logf, logf
+	var out io.Writer = logf
+	if echo != nil {
+		fmt.Fprintf(echo, "[%s] $ (cd %s && %s)\n", d.Role, ShellQuote([]string{d.Workdir}), ShellQuote(argv))
+		pw := NewPrefixWriter(echo, "["+d.Role+"] ")
+		defer pw.Flush()
+		out = io.MultiWriter(logf, pw)
+	}
+	cmd.Stdout, cmd.Stderr = out, out
 	// Own process group: a terminal Ctrl-C reaches ratchet only, so ratchet
 	// decides whether to let the session finish. Pdeathsig stops the agent
 	// being orphaned if ratchet itself is killed.

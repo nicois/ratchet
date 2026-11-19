@@ -34,10 +34,10 @@ const (
 const usage = `ratchet: drive a goal forward in small, verified, committed milestones.
 
 Usage:
-  ratchet init (--goal TEXT | --goal-file FILE) [--yes] [--no-assess] [--skip-git-check] [--allow-dirty] [--slug S]
+  ratchet init (--goal TEXT | --goal-file FILE) [-v] [--yes] [--no-assess] [--skip-git-check] [--allow-dirty] [--slug S]
   ratchet confirm
-  ratchet run [--max-iterations N] [--max-wall DURATION] [--detach]
-  ratchet step
+  ratchet run [-v] [--max-iterations N] [--max-wall DURATION] [--detach]
+  ratchet step [-v]
   ratchet status [--json]
   ratchet wait [--json]
   ratchet stop [--now]      stop a running (e.g. detached) run gracefully
@@ -47,6 +47,8 @@ Usage:
   ratchet version
 
 Common flags: --run-dir DIR (default: the current run for this repo/dir), --config FILE
+-v/--verbose: print each harness command, stream agent output prefixed with
+[role], and show check results. With --detach this goes to logs/runner.log.
 
 Signals: the first SIGINT/SIGTERM lets the running agent finish, records its
 result and stops; a second one kills the agent and rolls the partial phase back.
@@ -103,7 +105,7 @@ func main() {
 
 type common struct {
 	runDir, config string
-	json           bool
+	json, verbose  bool
 }
 
 func newFlags(name string, c *common) *flag.FlagSet {
@@ -111,6 +113,19 @@ func newFlags(name string, c *common) *flag.FlagSet {
 	fs.StringVar(&c.runDir, "run-dir", "", "run directory (default: current run)")
 	fs.StringVar(&c.config, "config", "", "extra config file")
 	return fs
+}
+
+// addVerbose registers -v/--verbose on commands that run agents.
+func addVerbose(fs *flag.FlagSet, c *common) {
+	const help = "show harness commands, live agent output and check results on stderr"
+	fs.BoolVar(&c.verbose, "verbose", false, help)
+	fs.BoolVar(&c.verbose, "v", false, help)
+}
+
+func setVerbose(r *engine.Run, c *common) {
+	if c.verbose {
+		r.Verbose = os.Stderr
+	}
 }
 
 func openRun(c *common) (*engine.Run, error) {
@@ -144,6 +159,7 @@ func cmdInit(args []string) (int, error) {
 	skipGit := fs.Bool("skip-git-check", false, "allow running outside git (edits in place, no rollback)")
 	dirty := fs.Bool("allow-dirty", false, "allow uncommitted changes in the repo (they are NOT included)")
 	slug := fs.String("slug", "", "short name for the run/branch")
+	addVerbose(fs, &c)
 	if err := fs.Parse(args); err != nil {
 		return exitError, err
 	}
@@ -170,6 +186,7 @@ func cmdInit(args []string) (int, error) {
 		return exitError, err
 	}
 	r.Log = func(f string, a ...any) { fmt.Fprintf(os.Stderr, "ratchet: %s\n", fmt.Sprintf(f, a...)) }
+	setVerbose(r, &c)
 	ctx, _, stop := signalContexts()
 	defer stop()
 	if r.S.Phase == engine.PhaseAssess {
@@ -267,6 +284,7 @@ func cmdRun(args []string, single bool) (int, error) {
 	maxIter := fs.Int("max-iterations", 0, "planning rounds before stopping (default from config)")
 	maxWall := fs.Duration("max-wall", 0, "stop after this long (e.g. 4h); 0 = no limit")
 	detach := fs.Bool("detach", false, "run in the background; use `ratchet wait` / `status`")
+	addVerbose(fs, &c)
 	if err := fs.Parse(args); err != nil {
 		return exitError, err
 	}
@@ -274,6 +292,7 @@ func cmdRun(args []string, single bool) (int, error) {
 	if err != nil {
 		return exitError, err
 	}
+	setVerbose(r, &c)
 	if *detach && !single {
 		return detachRun(r, args)
 	}

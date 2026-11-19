@@ -32,6 +32,10 @@ ratchet run                                 # or: ratchet run --detach && ratche
 ratchet status [--json]
 ```
 
+Add `-v`/`--verbose` to `init`, `run` or `step` to see each harness command
+(shell-quoted, copy-pasteable), the agent's output live with a `[role]` prefix,
+and check results. Output always goes to `<run dir>/logs/` as well.
+
 Inside a git repository ratchet creates a branch `ratchet/<slug>-<id>` and a
 worktree at `../<repo>.ratchet/<slug>-<id>`, so your checkout is never touched.
 When it finishes, `status` prints the branch, the notch commits and the commands
