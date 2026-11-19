@@ -61,6 +61,25 @@ func Dirty(dir string) (bool, error) {
 
 func Head(dir string) (string, error) { return Git(dir, "rev-parse", "HEAD") }
 
+// BaseCommit returns HEAD, or, in a repository with no commits yet, an empty
+// root commit created as a loose object. No branch or ref is updated, so the
+// user's unborn branch is left exactly as it was.
+func BaseCommit(dir string) (sha string, synthesized bool, err error) {
+	if sha, err := Git(dir, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err == nil {
+		return sha, false, nil
+	}
+	if _, err := Git(dir, "symbolic-ref", "-q", "HEAD"); err != nil {
+		return "", false, fmt.Errorf("cannot resolve HEAD in %s (detached and invalid?)", dir)
+	}
+	tree, err := Git(dir, "hash-object", "-t", "tree", "-w", "--stdin")
+	if err != nil {
+		return "", false, err
+	}
+	args := append(identityArgs(dir), "commit-tree", tree, "-m", "ratchet: empty root (repository had no commits)")
+	sha, err = Git(dir, args...)
+	return sha, true, err
+}
+
 // AddWorktree creates branch at base and checks it out at path.
 func AddWorktree(repo, path, branch, base string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

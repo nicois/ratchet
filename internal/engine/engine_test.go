@@ -268,3 +268,26 @@ func waitFor(t *testing.T, path string) {
 	}
 	t.Errorf("timed out waiting for %s", path)
 }
+
+func TestEmptyRepo(t *testing.T) {
+	_, cfg := setup(t, "happy")
+	repo := filepath.Join(t.TempDir(), "empty")
+	must(t, os.MkdirAll(repo, 0o755))
+	git(t, repo, "init", "-q", "-b", "main")
+	r, err := Init(InitOptions{Dir: repo, Goal: "create hello.txt containing hi", ConfigPath: cfg, AutoConfirm: true})
+	must(t, err)
+	r.Log = t.Logf
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase = %s: %s", r.S.Phase, r.S.EscalationReason)
+	}
+	// The user's branch is still unborn.
+	if _, err := gitx.Git(repo, "rev-parse", "--verify", "-q", "HEAD"); err == nil {
+		t.Fatal("ratchet created a commit on the user's branch")
+	}
+	if _, err := gitx.Git(repo, "rev-parse", "--verify", r.S.Branch); err != nil {
+		t.Fatal("ratchet branch missing")
+	}
+}

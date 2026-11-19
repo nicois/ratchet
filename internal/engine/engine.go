@@ -129,9 +129,12 @@ func Init(o InitOptions) (*Run, error) {
 		if dirty && !o.AllowDirty {
 			return nil, fmt.Errorf("%s has uncommitted changes; the ratchet worktree branches from HEAD and would not include them. Commit or stash first, or pass --allow-dirty", top)
 		}
-		head, err := gitx.Head(top)
+		head, synthesized, err := gitx.BaseCommit(top)
 		if err != nil {
 			return nil, err
+		}
+		if synthesized {
+			fmt.Fprintf(os.Stderr, "ratchet: %s has no commits; branching from an empty root commit %.12s (your current branch is unchanged)\n", top, head)
 		}
 		root := cfg.WorktreeRoot
 		if root == "" {
