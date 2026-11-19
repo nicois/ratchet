@@ -208,6 +208,34 @@ func ValidateState(text string, maxLines int) error {
 	return nil
 }
 
+var roadmapReasonRE = regexp.MustCompile(`(?im)^[ \t]*\**[ \t]*(revised|unchanged) because[ \t]*\**[ \t]*:[ \t]*\**[ \t]*[^\s*]`)
+
+// ValidateRoadmap checks a planner's ROADMAP.md: it must say why it was
+// revised or kept (so a stale plan is not copied forward unexamined) and
+// list between 1 and maxItems steps.
+func ValidateRoadmap(text string, maxItems int) error {
+	var errs []string
+	if !roadmapReasonRE.MatchString(text) {
+		errs = append(errs, "ROADMAP.md must contain a line `Revised because: <what the latest outcome taught>` or `Unchanged because: <why the latest outcome confirms it>`")
+	}
+	n := 0
+	for _, l := range lines(text) {
+		if listItemRE.MatchString(l) && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		errs = append(errs, "ROADMAP.md lists no steps: give a numbered list whose first item is the milestone you are planning now")
+	case n > maxItems:
+		errs = append(errs, fmt.Sprintf("ROADMAP.md lists %d steps; keep at most %d one-line steps (later steps are rough guesses, not detailed plans)", n, maxItems))
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
 // sections maps lower-cased "## " headings to their bodies.
 func sections(text string) map[string]string {
 	out := map[string]string{}

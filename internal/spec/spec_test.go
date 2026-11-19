@@ -102,3 +102,22 @@ func TestDeliverableCount(t *testing.T) {
 		t.Fatalf("prose deliverable counted as %d items", m.Deliverables)
 	}
 }
+
+func TestValidateRoadmap(t *testing.T) {
+	good := "# Roadmap\nRevised because: m3 showed strings are UTF-16\n\n1. Reconstruct images\n2. Ghidra asset\n   - detail\n3. Validate sites\n"
+	if err := ValidateRoadmap(good, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRoadmap("**Unchanged because:** confirmed\n- one\n", 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRoadmap("1. a\n2. b\n", 8); err == nil || !strings.Contains(err.Error(), "Revised because") {
+		t.Fatalf("missing reason not caught: %v", err)
+	}
+	if err := ValidateRoadmap("Revised because:\n1. a\n", 8); err == nil {
+		t.Fatal("empty reason accepted")
+	}
+	if err := ValidateRoadmap("Revised because: x\n1. a\n2. b\n3. c\n", 2); err == nil || !strings.Contains(err.Error(), "at most 2") {
+		t.Fatalf("too many steps not caught: %v", err)
+	}
+}

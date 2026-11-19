@@ -94,6 +94,7 @@ func (p Paths) GoalLocked() string   { return filepath.Join(p.Dir, ".GOAL.confir
 func (p Paths) Resources() string    { return filepath.Join(p.Dir, "RESOURCES.md") }
 func (p Paths) StateDoc() string     { return filepath.Join(p.Dir, "STATE.md") }
 func (p Paths) DeadEnds() string     { return filepath.Join(p.Dir, "DEAD_ENDS.md") }
+func (p Paths) Roadmap() string      { return filepath.Join(p.Dir, "ROADMAP.md") }
 func (p Paths) Done() string         { return filepath.Join(p.Dir, "DONE.md") }
 func (p Paths) GoalChecks() string   { return filepath.Join(p.Dir, "goal-checks.md") }
 func (p Paths) Logs() string         { return filepath.Join(p.Dir, "logs") }

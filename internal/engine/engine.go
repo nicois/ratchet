@@ -443,6 +443,8 @@ type promptData struct {
 	OutRecipe, OutPurpose, FlagsFile   string
 	OutBlocked, OutEscalate            string
 	RecipeMinutes, MaxDeliverables     int
+	RoadmapFile, OutRoadmap            string
+	RoadmapMaxItems                    int
 	Deadline                           string // local clock time the worker is stopped
 }
 
@@ -490,6 +492,8 @@ func (r *Run) baseData() promptData {
 		FlagsFile:       r.P.Flags(n, a),
 		RecipeMinutes:   int(r.Cfg.Limits.RecipeTimeout.Minutes()),
 		MaxDeliverables: r.Cfg.Limits.MaxDeliverables,
+		RoadmapFile:     r.P.Roadmap(),
+		RoadmapMaxItems: roadmapMaxItems,
 	}
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
@@ -512,7 +516,12 @@ const (
 	outReview    = "review.md"
 	outBlocked   = "BLOCKED.md"
 	outEscalate  = "ESCALATE.md"
+	outRoadmap   = "ROADMAP.md"
 )
+
+// roadmapMaxItems caps the planner's advisory roadmap: step 1 is the
+// milestone being planned, the rest are rough guesses.
+const roadmapMaxItems = 8
 
 // primaryOutput is the file a role must produce (exported to the harness).
 var primaryOutput = map[string]string{
@@ -543,6 +552,7 @@ func (r *Run) prepareOut(role string, d *promptData, seed map[string]string) (st
 	d.OutHandoff, d.OutReview = filepath.Join(dir, outHandoff), filepath.Join(dir, outReview)
 	d.OutRecipe, d.OutPurpose = filepath.Join(dir, outRecipe), filepath.Join(dir, outPurpose)
 	d.OutBlocked, d.OutEscalate = filepath.Join(dir, outBlocked), filepath.Join(dir, outEscalate)
+	d.OutRoadmap = filepath.Join(dir, outRoadmap)
 	return dir, nil
 }
 
@@ -789,7 +799,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	d.History = r.history(8)
 
 	var parsed *spec.Milestone
-	seed := map[string]string{outState: r.P.StateDoc()}
+	seed := map[string]string{outState: r.P.StateDoc(), outRoadmap: r.P.Roadmap()}
 	out, err := r.invokeValidated(ctx, config.RolePlanner, r.P.PlannerPrompt(r.S.Milestone), d, seed, func(out string) error {
 		var errs []string
 		if err := spec.ValidateState(readFile(filepath.Join(out, outState)), r.Cfg.Limits.MaxStateLines); err != nil {
@@ -802,6 +812,9 @@ func (r *Run) stepPlan(ctx context.Context) error {
 			m, err := spec.ParseMilestone(readFile(p))
 			if err != nil {
 				errs = append(errs, p+": "+err.Error())
+			}
+			if err := spec.ValidateRoadmap(readFile(filepath.Join(out, outRoadmap)), roadmapMaxItems); err != nil {
+				errs = append(errs, err.Error())
 			}
 			if m != nil && m.Deliverables > r.Cfg.Limits.MaxDeliverables {
 				errs = append(errs, fmt.Sprintf("## Deliverable lists %d items; the limit is %d. A milestone must be small enough for one worker in %d minutes: split it and plan only the first piece now", m.Deliverables, r.Cfg.Limits.MaxDeliverables, int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes())))
@@ -824,6 +837,11 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		return err
 	}
 	dst := map[string]string{outState: r.P.StateDoc()}
+	// Keep only a valid roadmap: when the planner declares done or escalates
+	// it is not required to write one, and the last good one must survive.
+	if spec.ValidateRoadmap(readFile(filepath.Join(out, outRoadmap)), roadmapMaxItems) == nil {
+		dst[outRoadmap] = r.P.Roadmap()
+	}
 	escalation := readFile(filepath.Join(out, outEscalate))
 	if strings.TrimSpace(escalation) != "" {
 		if err := collect(out, map[string]string{outState: r.P.StateDoc(), outEscalate: r.P.PlanEscalation(r.S.Milestone)}); err != nil {

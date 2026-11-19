@@ -38,6 +38,11 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
+  if [ "$mode" = badroadmap ] && ! grep -q 'ROADMAP.md must contain' "$RATCHET_PROMPT_FILE"; then
+    printf '# Roadmap\n\n1. just do it\n' > "$od/ROADMAP.md"
+  else
+    printf '# Roadmap\nRevised because: fake planner m%s\n\n1. the milestone planned now\n2. a rough next step\n' "$RATCHET_MILESTONE" > "$od/ROADMAP.md"
+  fi
   if [ "$mode" = plannerescalate ]; then
     printf '# State\n\n## Done so far\n- nothing\n' > "$od/STATE.md"
     printf 'Approval needed to download a 500 MB toolchain.\n' > "$od/ESCALATE.md"

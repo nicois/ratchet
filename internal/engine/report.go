@@ -23,6 +23,7 @@ type Status struct {
 	Accepted         int      `json:"accepted"`
 	Notches          []string `json:"notches,omitempty"`
 	EscalationReason string   `json:"escalation_reason,omitempty"`
+	Roadmap          []string `json:"roadmap,omitempty"`
 	Assets           []string `json:"assets,omitempty"`
 	Next             string   `json:"next"`
 	ReviewCommands   []string `json:"review_commands,omitempty"`
@@ -35,6 +36,7 @@ type Files struct {
 	DeadEnds  string `json:"dead_ends"`
 	Resources string `json:"resources"`
 	Assets    string `json:"assets"`
+	Roadmap   string `json:"roadmap"`
 	Ledger    string `json:"ledger"`
 	Logs      string `json:"logs"`
 }
@@ -48,8 +50,13 @@ func (r *Run) Status() Status {
 		Files: Files{
 			Goal: r.P.Goal(), State: r.P.StateDoc(), DeadEnds: r.P.DeadEnds(),
 			Resources: r.P.Resources(), Ledger: r.P.Ledger(), Logs: r.P.Logs(),
-			Assets: r.P.AssetsDoc(),
+			Assets: r.P.AssetsDoc(), Roadmap: r.P.Roadmap(),
 		},
+	}
+	for _, l := range strings.Split(readFile(r.P.Roadmap()), "\n") {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
+			s.Roadmap = append(s.Roadmap, t)
+		}
 	}
 	if m, err := r.manifest(); err == nil {
 		for _, e := range m.Assets {
@@ -104,6 +111,12 @@ func (s Status) Text() string {
 	fmt.Fprintf(&b, "  run dir:    %s\n", s.RunDir)
 	if s.EscalationReason != "" {
 		fmt.Fprintf(&b, "  escalated:  %s\n", s.EscalationReason)
+	}
+	if len(s.Roadmap) > 0 {
+		b.WriteString("  roadmap (advisory):\n")
+		for _, l := range s.Roadmap {
+			fmt.Fprintf(&b, "    %s\n", l)
+		}
 	}
 	if len(s.Assets) > 0 {
 		b.WriteString("  assets:\n")

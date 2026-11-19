@@ -685,3 +685,31 @@ roles:
 		t.Fatalf("history: %v", r.history(5))
 	}
 }
+
+func TestRoadmap(t *testing.T) {
+	r := newRun(t, "badroadmap", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
+	}
+	// The first roadmap lacked a reason and was sent back.
+	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "ROADMAP.md must contain a line `Revised because") {
+		t.Fatal("planner was not told its roadmap lacked a reason")
+	}
+	// The kept roadmap is the latest valid one, shown in status as advisory.
+	if rm := readFile(r.P.Roadmap()); !strings.Contains(rm, "Revised because: fake planner m1") {
+		t.Fatalf("roadmap: %q", rm)
+	}
+	if st := r.Status().Text(); !strings.Contains(st, "roadmap (advisory):") {
+		t.Fatalf("status lacks roadmap:\n%s", st)
+	}
+	// The next planner got the previous roadmap; workers never see it.
+	if !strings.Contains(readFile(r.P.PlannerPrompt(2)), r.P.Roadmap()) {
+		t.Fatal("second planner not pointed at the previous roadmap")
+	}
+	if w := readFile(r.P.Prompt(1, 1, "worker")); strings.Contains(w, "ROADMAP") || strings.Contains(w, r.P.Roadmap()) {
+		t.Fatal("worker prompt exposes the roadmap")
+	}
+}

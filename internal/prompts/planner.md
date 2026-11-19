@@ -6,6 +6,7 @@ You are the PLANNER for a ratchet run. You choose ONE small next milestone. You 
 - Resources index: {{.ResourcesFile}}
 - Current state: {{.StateFile}}
 - Approaches that already failed: {{.DeadEndsFile}}
+- The previous planner's roadmap (its GUESS at the next steps; it has NO authority): {{.RoadmapFile}}
 - Working directory (look, do not modify): {{.Workdir}}
 
 ## Assets available to this run (read-only, at {{.AssetsDir}}/<name>)
@@ -73,7 +74,20 @@ Rules for a good milestone:
 - If a worker was blocked by a problem with an existing asset (for example it needed an environment variable to run), assets are immutable: plan a corrected asset under a new name (e.g. <name>-v2) whose wrapper handles it.
 - "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.
 
-B. Rewrite {{.OutState}} (a copy of the current state is already there; at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`, `## Likely next steps`. Keep it factual. It replaces the old content entirely.
+B. Rewrite {{.OutState}} (a copy of the current state is already there; at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`. Only ESTABLISHED facts belong here; plans and guesses go in the roadmap. It replaces the old content entirely.
+
+C. Rewrite {{.OutRoadmap}} (a copy of the previous roadmap is already there). Planning is essential but plans go stale: this is your best current guess, for the next planner to use as a guide, not an instruction.
+```
+# Roadmap
+Revised because: <what the latest outcome (accepted, rejected, blocked, too big) taught you>
+  - or -
+Unchanged because: <why the latest outcome confirms the previous roadmap>
+
+1. <the milestone you are planning now>
+2. <a one-line guess at the next step>
+...
+```
+At most {{.RoadmapMaxItems}} one-line steps. Step 1 must be the milestone you just specified; the rest are rough. When recent outcomes contradict the previous roadmap, drop or reorder its steps - do not keep a plan the evidence has overtaken. (Skip this step only when you write {{.OutDone}} or {{.OutEscalate}}.)
 
 {{if .Feedback}}## Your previous attempt was rejected by ratchet
 {{.Feedback}}

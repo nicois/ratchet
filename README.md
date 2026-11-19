@@ -51,7 +51,8 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 |---|---|---|
 | `GOAL.md` | human (locked after confirm) | goal, constraints, definition of done + ```checks |
 | `RESOURCES.md` | assessor | pointer index of relevant files/commands |
-| `STATE.md` | planner (rewritten, line-capped) | current understanding |
+| `STATE.md` | planner (rewritten, line-capped) | established facts only |
+| `ROADMAP.md` | planner (rewritten, ≤ 8 steps) | advisory guess at the next steps; must say why it was revised or kept; planners only |
 | `DEAD_ENDS.md` | ratchet (append-only) | rejected approaches, one line each |
 | `ledger.jsonl` | ratchet (append-only) | every event |
 | `milestones/NNN/spec.md` | planner | objective, deliverable, out of scope, ```checks |
