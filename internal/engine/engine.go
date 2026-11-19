@@ -442,6 +442,7 @@ type promptData struct {
 	AssetName                          string // set for an asset milestone
 	OutRecipe, OutPurpose, FlagsFile   string
 	OutBlocked, OutEscalate            string
+	RecipeMinutes, MaxDeliverables     int
 	Deadline                           string // local clock time the worker is stopped
 }
 
@@ -487,6 +488,8 @@ func (r *Run) baseData() promptData {
 		AssetsList:      r.assetsList(),
 		CatalogFile:     r.store().CatalogPath(),
 		FlagsFile:       r.P.Flags(n, a),
+		RecipeMinutes:   int(r.Cfg.Limits.RecipeTimeout.Minutes()),
+		MaxDeliverables: r.Cfg.Limits.MaxDeliverables,
 	}
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
@@ -619,10 +622,14 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 		AssetsDir:      r.P.AssetsView(),
 		MaxTimeSeconds: int(rc.MaxTime.Seconds()),
 		Milestone:      r.S.Milestone, Attempt: r.S.Attempt,
+		SessionDir: r.P.Session(r.S.Milestone, r.S.Attempt, role),
+	}
+	if err := os.MkdirAll(td.SessionDir, 0o755); err != nil {
+		return nil, err
 	}
 	var wrap func([]string) ([]string, error)
 	if sandbox.Enabled(r.Cfg.Sandbox) {
-		wrap = sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec(role, d.OutDir))
+		wrap = sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec(role, d.OutDir, td.SessionDir))
 	}
 	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
 	r.logf("running %s (m%03d a%d, budget %s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration)
@@ -774,6 +781,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	r.S.Attempt, r.S.PrevAttempt, r.S.Rejections, r.S.Continuations = 0, 0, 0, 0
 	r.discardCandidate()
 	r.S.MilestoneKind, r.S.MilestoneAsset = "", ""
+	r.S.WorkerOutOfTime = false
 	_ = os.Remove(r.P.Done())
 	_ = os.Remove(r.P.Spec(r.S.Milestone))
 	d := r.baseData()
@@ -794,6 +802,9 @@ func (r *Run) stepPlan(ctx context.Context) error {
 			m, err := spec.ParseMilestone(readFile(p))
 			if err != nil {
 				errs = append(errs, p+": "+err.Error())
+			}
+			if m != nil && m.Deliverables > r.Cfg.Limits.MaxDeliverables {
+				errs = append(errs, fmt.Sprintf("## Deliverable lists %d items; the limit is %d. A milestone must be small enough for one worker in %d minutes: split it and plan only the first piece now", m.Deliverables, r.Cfg.Limits.MaxDeliverables, int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes())))
 			}
 			if m != nil && m.Kind == spec.KindAsset {
 				if man, merr := r.manifest(); merr == nil {
@@ -915,6 +926,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 		}
 	}
 	r.S.Phase = PhaseCheck
+	r.S.WorkerOutOfTime = res.OutOfTime
 	r.ledger("worked", fmt.Sprintf("exit=%d out_of_time=%v killed=%v duration=%s", res.ExitCode, res.OutOfTime, res.TimedOut, res.Duration.Round(time.Second)))
 	return r.save()
 }
@@ -1129,18 +1141,28 @@ func (r *Run) reject(rev *spec.Review) error {
 	r.S.Rejections++
 	r.S.Continuations = 0
 	r.S.PrevAttempt = 0
-	if r.S.Rejections < r.Cfg.Limits.MaxRejections {
+	// A worker that used its whole budget will not do better with the same
+	// spec and the same budget: re-plan instead of retrying.
+	tooBig := r.S.WorkerOutOfTime
+	if !tooBig && r.S.Rejections < r.Cfg.Limits.MaxRejections {
 		r.S.Attempt++
 		r.S.Phase = PhaseWork
 		return r.save()
 	}
 	r.S.ConsecutiveAbandoned++
-	r.ledger("abandoned", fmt.Sprintf("after %d rejections", r.S.Rejections))
+	if tooBig {
+		r.ledger("abandoned", "the worker used its whole time budget: the milestone is too big to retry as-is")
+	} else {
+		r.ledger("abandoned", fmt.Sprintf("after %d rejections", r.S.Rejections))
+	}
 	if r.S.ConsecutiveAbandoned >= r.Cfg.Limits.MaxConsecutiveAbandon {
 		r.S.Phase = PhasePlan
 		return r.escalate(fmt.Sprintf("%d milestones in a row were abandoned; the plan needs human guidance (see %s). Resume with `ratchet resume --note \"...\"`", r.S.ConsecutiveAbandoned, r.P.DeadEnds()))
 	}
 	r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was abandoned after %d rejections. Plan a SMALLER or DIFFERENT milestone. Read the dead ends file first.", n, r.S.MilestoneTitle, r.S.Rejections)
+	if tooBig {
+		r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was TOO BIG: its worker used the entire %d-minute budget without finishing, so it was not retried. Its spec: %s. Split it and plan only the first piece, with ONE deliverable. If a slow tool run (full analysis, large export) is what consumed the time, make that an asset milestone: the worker only writes the recipe, and ratchet runs it with its own, longer time limit.", n, r.S.MilestoneTitle, int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes()), r.P.Spec(n))
+	}
 	r.S.Phase = PhasePlan
 	return r.save()
 }

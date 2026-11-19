@@ -30,7 +30,12 @@ type Milestone struct {
 	// AllowedPaths are globs the change is expected to stay within (code
 	// milestones). Changes outside them are flagged to the reviewer.
 	AllowedPaths []string
+	// Deliverables is the number of list items under ## Deliverable (0 if
+	// it is prose), used to enforce "one deliverable per milestone".
+	Deliverables int
 }
+
+var listItemRE = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+\S`)
 
 var assetNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
@@ -77,6 +82,11 @@ func ParseMilestone(text string) (*Milestone, error) {
 			m.Kind, m.Asset = KindAsset, name
 		default:
 			errs = append(errs, fmt.Sprintf("## Kind must be `code` or `asset: <name>`, got %q", k))
+		}
+	}
+	for _, l := range lines(secs["deliverable"]) {
+		if listItemRE.MatchString(l) && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			m.Deliverables++
 		}
 	}
 	for _, l := range lines(secs["allowed paths"]) {

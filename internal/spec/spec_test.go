@@ -88,3 +88,17 @@ func TestAllowedPaths(t *testing.T) {
 		t.Fatalf("%q", m.AllowedPaths)
 	}
 }
+
+func TestDeliverableCount(t *testing.T) {
+	s := strings.Replace(goodSpec, "## Deliverable\nparser.go\n", "## Deliverable\n- a.go\n  - detail\n* b.go\n1. c.go\nprose\n", 1)
+	m, err := ParseMilestone(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Deliverables != 3 {
+		t.Fatalf("deliverables = %d, want 3", m.Deliverables)
+	}
+	if m, _ := ParseMilestone(goodSpec); m.Deliverables != 0 {
+		t.Fatalf("prose deliverable counted as %d items", m.Deliverables)
+	}
+}

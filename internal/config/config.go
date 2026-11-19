@@ -82,6 +82,7 @@ type Limits struct {
 	RecipeTimeout         Duration `yaml:"recipe_timeout"`          // building one asset from its recipe
 	MaxFileBytes          int64    `yaml:"max_file_bytes"`          // files above this in a code change are flagged
 	MaxConsecutiveBlocked int      `yaml:"max_consecutive_blocked"` // blocked attempts with no acceptance before escalating
+	MaxDeliverables       int      `yaml:"max_deliverables"`        // list items allowed under a spec's ## Deliverable
 }
 
 // Sandbox modes.
@@ -126,7 +127,7 @@ func Default() *Config {
 	return &Config{
 		Harness: Harness{
 			Command: []string{
-				"omp", "-p", "--no-session", "--no-title",
+				"omp", "-p", "--session-dir", "{{.SessionDir}}", "--no-title",
 				"--cwd", "{{.Workdir}}",
 				"--add-dir", "{{.RunDir}}",
 				"--max-time", "{{.MaxTimeSeconds}}",
@@ -160,6 +161,7 @@ func Default() *Config {
 			RecipeTimeout:         Duration{30 * time.Minute},
 			MaxFileBytes:          1 << 20,
 			MaxConsecutiveBlocked: 3,
+			MaxDeliverables:       3,
 		},
 	}
 }
@@ -274,6 +276,7 @@ func (c *Config) merge(b []byte) error {
 	setInt(&c.Limits.MaxConsecutiveAbandon, l.MaxConsecutiveAbandon)
 	setInt(&c.Limits.MaxStateLines, l.MaxStateLines)
 	setInt(&c.Limits.MaxConsecutiveBlocked, l.MaxConsecutiveBlocked)
+	setInt(&c.Limits.MaxDeliverables, l.MaxDeliverables)
 	if l.CheckTimeout.Duration != 0 {
 		c.Limits.CheckTimeout = l.CheckTimeout
 	}

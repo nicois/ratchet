@@ -60,6 +60,8 @@ type State struct {
 	Rejections     int    `json:"rejections"`
 	Continuations  int    `json:"continuations"`
 	ChecksPassed   bool   `json:"checks_passed"`
+	// WorkerOutOfTime records that the latest worker used its whole budget.
+	WorkerOutOfTime bool `json:"worker_out_of_time,omitempty"`
 	// Asset milestones (MilestoneKind == "asset").
 	MilestoneKind       string `json:"milestone_kind,omitempty"`
 	MilestoneAsset      string `json:"milestone_asset,omitempty"`
@@ -132,6 +134,11 @@ func (p Paths) Purpose(n, a int) string { return filepath.Join(p.AttemptDir(n, a
 // write only here; ratchet validates and copies results into the run state.
 func (p Paths) OutDir(n, a int, role string) string {
 	return filepath.Join(p.Dir, "out", fmt.Sprintf("m%03d-a%d-%s", n, a, role))
+}
+
+// Session is where a role invocation's harness transcript is kept.
+func (p Paths) Session(n, a int, role string) string {
+	return filepath.Join(p.Dir, "sessions", fmt.Sprintf("m%03d-a%d-%s", n, a, role))
 }
 func (p Paths) Prompt(n, a int, role string) string {
 	return filepath.Join(p.AttemptDir(n, a), "prompt-"+role+".md")

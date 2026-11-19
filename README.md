@@ -58,6 +58,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `milestones/NNN/attempt-K/` | worker/ratchet/reviewer | `HANDOFF.md`, `checks.md`, `diff.patch`, `review.md`, prompts |
 | `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |
 | `logs/` | ratchet | harness output per role invocation |
+| `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for diagnosing what it did |
 
 ## Blocked workers and planner escalation
 
@@ -132,6 +133,11 @@ each one.
   writes are refused by the kernel instead.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates.
+- **Right-sized milestones**: a spec with more than `max_deliverables` items is
+  sent back to the planner. A rejected attempt whose worker used its whole
+  time budget is not retried with the same spec: the planner is told the
+  milestone was too big and must split it (slow tool runs become asset
+  milestones, which run under `recipe_timeout` instead of the worker's budget).
 - **Bounded loops**: `max_rejections` per milestone, then it is abandoned and
   re-planned; `max_consecutive_abandon` abandoned milestones escalate to a human;
   `max_consecutive_blocked` blocked attempts without an acceptance escalate too.
@@ -164,10 +170,11 @@ built-in defaults → `$XDG_CONFIG_HOME/ratchet/config.yaml` (default `~/.config
 ```yaml
 harness:
   # argv template used for every role. Elements are Go text/templates over:
-  #   .Role .Workdir .RunDir .PromptFile .OutputFile .MaxTimeSeconds .Milestone .Attempt
+  #   .Role .Workdir .RunDir .OutDir .PromptFile .OutputFile .SessionDir .AssetsDir
+  #   .MaxTimeSeconds .Milestone .Attempt
   # The element "{{.ExtraArgs}}" expands to the role's extra_args.
   # The same values are exported as RATCHET_ROLE, RATCHET_WORKDIR, RATCHET_RUN_DIR, ...
-  command: [omp, -p, --no-session, --no-title, --cwd, "{{.Workdir}}", --add-dir, "{{.RunDir}}",
+  command: [omp, -p, --session-dir, "{{.SessionDir}}", --no-title, --cwd, "{{.Workdir}}", --add-dir, "{{.RunDir}}",
             --max-time, "{{.MaxTimeSeconds}}", --auto-approve, "{{.ExtraArgs}}", "@{{.PromptFile}}"]
   env: {}
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
@@ -186,6 +193,7 @@ limits:
   max_continuations: 1
   max_consecutive_abandon: 2
   max_consecutive_blocked: 3  # blocked attempts with no acceptance before escalating
+  max_deliverables: 3         # list items allowed under a spec's ## Deliverable
   max_state_lines: 80
   check_timeout: 10m
   kill_grace: 2m

@@ -327,6 +327,9 @@ func TestSandboxHappyPath(t *testing.T) {
 	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
 	if r.S.Phase != PhaseComplete || r.S.Accepted != 1 {
 		t.Fatalf("phase=%s accepted=%d reason=%s", r.S.Phase, r.S.Accepted, r.S.EscalationReason)
+	} // The harness could keep its transcript inside the sandbox.
+	if got := readFile(filepath.Join(r.P.Session(1, 1, "worker"), "fake-session.txt")); strings.TrimSpace(got) != "worker" {
+		t.Fatalf("session dir not writable in the sandbox: %q", got)
 	}
 }
 
@@ -629,5 +632,56 @@ func TestWorkerPromptHasDeadline(t *testing.T) {
 	p := readFile(r.P.Prompt(1, 1, "worker"))
 	if !strings.Contains(p, "You will be STOPPED at ") || strings.Contains(p, "STOPPED at  (") {
 		t.Fatalf("worker prompt lacks a deadline:\n%s", p)
+	}
+}
+
+func TestOversizedSpecBouncedToPlanner(t *testing.T) {
+	r := newRun(t, "bigspec", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
+	}
+	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "## Deliverable lists 4 items; the limit is 3") {
+		t.Fatalf("planner retry lacks the deliverable feedback:\n%s", p)
+	}
+}
+
+func TestOutOfTimeRejectionReplans(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repo, _ := setup(t, "toobig")
+	script, _ := filepath.Abs("testdata/fake-harness.sh")
+	cfg := filepath.Join(t.TempDir(), "cfg.yaml")
+	must(t, os.WriteFile(cfg, []byte(`harness:
+  command: ["bash", "`+script+`"]
+  env: {FAKE_MODE: toobig}
+limits: {check_timeout: 10s, kill_grace: 10s}
+roles:
+  worker: {max_time: 2s}
+`), 0o644))
+	r, err := Init(InitOptions{Dir: repo, Goal: "x", ConfigPath: cfg, AutoConfirm: true})
+	must(t, err)
+	r.Log = t.Logf
+	ctx := context.Background()
+	for _, want := range []Phase{PhaseAssess, PhasePlan, PhaseWork, PhaseCheck, PhaseReview} {
+		if r.S.Phase != want {
+			t.Fatalf("phase = %s, want %s", r.S.Phase, want)
+		}
+		must(t, r.Step(ctx))
+	}
+	if !r.S.WorkerOutOfTime && r.S.Phase != PhasePlan {
+		t.Fatal("worker not recorded as out of time")
+	}
+	// One rejection would normally be retried (max_rejections 2); a worker
+	// that used its whole budget sends the milestone back to the planner.
+	if r.S.Phase != PhasePlan || r.S.Attempt != 1 {
+		t.Fatalf("want re-plan after an out-of-time rejection, got phase=%s attempt=%d", r.S.Phase, r.S.Attempt)
+	}
+	if !strings.Contains(r.S.Notice, "TOO BIG") || !strings.Contains(r.S.Notice, "asset milestone") {
+		t.Fatalf("notice: %s", r.S.Notice)
+	}
+	if !strings.Contains(r.history(5)[len(r.history(5))-1], "too big to retry") {
+		t.Fatalf("history: %v", r.history(5))
 	}
 }

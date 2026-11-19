@@ -30,7 +30,7 @@ Otherwise:
 
 First choose the milestone KIND:
 - `code` (the default): changes files in the working directory. The deliverable belongs in the repository.
-- `asset: <name>`: produces a reusable, read-only ASSET outside the repository: a tool, a downloaded reference, a large derived dataset. Choose this when something is needed by more than one milestone (or by checks) but is not itself a deliverable. The worker writes a recipe; ratchet runs it and mounts the result at {{.AssetsDir}}/<name> for every later step. Assets never change: to improve one, plan a new name. Plan an asset milestone when a worker's handoff lists a need under `## Needs` (see history).
+- `asset: <name>`: produces a reusable, read-only ASSET outside the repository: a tool, a downloaded reference, a large derived dataset. Choose this when something is needed by more than one milestone (or by checks) but is not itself a deliverable. The worker writes a recipe; ratchet runs it and mounts the result at {{.AssetsDir}}/<name> for every later step. Assets never change: to improve one, plan a new name. Also choose this for a SLOW, deterministic tool run whose output later steps reuse (a full Ghidra/disassembler analysis, a large export, a long build): the worker only writes the recipe, and ratchet runs it with its own, longer time limit ({{.RecipeMinutes}} minutes) instead of the worker's {{.WorkerMinutes}}. Plan an asset milestone when a worker was blocked needing one (see history).
 Never plan a code milestone that commits tools, downloads or large generated data into the working directory; that is what assets are for.
 
 A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
@@ -63,8 +63,9 @@ A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 ```
 
 Rules for a good milestone:
-- Small: about {{.WorkerMinutes}} minutes of work for one engineer. If in doubt, make it smaller.
-- One deliverable. No "and also".
+- Small: about {{.WorkerMinutes}} minutes of work for one engineer, INCLUDING the time any tool takes to run. If a step runs a slow tool, that step is an asset milestone of its own. If in doubt, make it smaller.
+- One deliverable: at most {{.MaxDeliverables}} items under `## Deliverable` (ratchet rejects more). No "and also".
+- Never state as fact something that is not yet established. A spec or check may assert a specific value (an offset, an encoding, an address, a count) only if STATE, notes or an accepted artifact establishes it - and the spec must say which. When the value is what this milestone is meant to discover, check structure, reproducibility and consistency instead (the file exists and parses; the probe's output matches an independent recomputation), not a guessed value.
 - Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it.
 - Never repeat anything listed in the dead ends file. Read it first.
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.

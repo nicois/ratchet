@@ -11,6 +11,7 @@ od=$RATCHET_OUT_DIR
 run=$RATCHET_RUN_DIR
 wd=$RATCHET_WORKDIR
 test -f "$RATCHET_PROMPT_FILE"
+if [ -n "${RATCHET_SESSION_DIR:-}" ]; then echo "$RATCHET_ROLE" > "$RATCHET_SESSION_DIR/fake-session.txt"; fi
 echo "fake $RATCHET_ROLE m$RATCHET_MILESTONE a$RATCHET_ATTEMPT mode=$mode"
 
 case $RATCHET_ROLE in
@@ -115,6 +116,10 @@ S
     echo "hello.txt exists and contains hi" > "$od/DONE.md"
     exit 0
   fi
+  if [ "$mode" = bigspec ] && ! grep -q 'Deliverable lists' "$RATCHET_PROMPT_FILE"; then
+    printf '# Everything at once\n\n## Objective\nall\n\n## Deliverable\n- a\n- b\n  - nested detail, not counted\n- c\n- d\n\n## Out of scope\n- x\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n```\n' > "$out"
+    exit 0
+  fi
   cat > "$out" <<'S'
 # Create hello.txt
 
@@ -137,6 +142,7 @@ grep -qx hi hello.txt
 S
   ;;
 worker)
+  if [ "$mode" = toobig ]; then sleep 2.2; exit 0; fi
   case $mode in asset|assetsb|block|alwaysblock) assetlike=1 ;; *) assetlike= ;; esac
   if [ -n "$assetlike" ]; then
     if grep -q 'This is an ASSET milestone' "$RATCHET_PROMPT_FILE"; then
@@ -175,7 +181,7 @@ R
   printf '## Done\n- wrote hello.txt\n## Remaining\nnothing\n' > "$out"
   ;;
 reviewer)
-  if [ "$mode" = reject ]; then
+  if [ "$mode" = reject ] || [ "$mode" = toobig ]; then
     printf 'VERDICT: reject\n\n## Reason\nNot good enough.\n\n## Dead end\nwriting the file directly was judged wrong\n' > "$out"
   else
     printf 'VERDICT: accept\n\n## Reason\nhello.txt is correct.\n' > "$out"
