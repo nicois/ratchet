@@ -633,6 +633,10 @@ func TestWorkerPromptHasDeadline(t *testing.T) {
 	if !strings.Contains(p, "You will be STOPPED at ") || strings.Contains(p, "STOPPED at  (") {
 		t.Fatalf("worker prompt lacks a deadline:\n%s", p)
 	}
+	// A worker that judges the spec misaimed must block, not redesign.
+	if !strings.Contains(p, "aimed at the wrong target") || !strings.Contains(p, "NOT a licence to redesign") {
+		t.Fatalf("worker prompt lacks the wrong-premise block case:\n%s", p)
+	}
 }
 
 func TestOversizedSpecBouncedToPlanner(t *testing.T) {

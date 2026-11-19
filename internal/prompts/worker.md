@@ -32,6 +32,7 @@ If you discover that doing this milestone properly needs something OUTSIDE what 
 - an asset that does not work as-is (e.g. needs an environment variable or a writable config directory) - assets cannot be changed;
 - a prerequisite change outside the spec's "Allowed paths" or listed as "Out of scope";
 - a decision or resource only a human can provide (approval, credentials, installing software).
+- the spec is aimed at the wrong target, or rests on a premise the evidence contradicts (an address that turns out to hold data not code, a file that is not the format the spec assumes, a value stated as fact that you find to be different). This is a block, NOT a licence to redesign: do not go hunting for the "real" target or a better approach yourself, and do not keep investigating to be sure. State what you found and let the planner re-aim the next milestone. (If instead a check is merely mis-written but the milestone's intent is still reachable, do what the intent asks and note the discrepancy in {{.OutHandoff}}.)
 Then write {{.OutBlocked}} and exit:
 ```
 ## Need

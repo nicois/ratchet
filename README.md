@@ -65,8 +65,10 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 
 A worker that discovers it needs something outside its milestone - a tool or
 dataset that would have to be kept (an asset), an asset that does not work
-as-is, a prerequisite outside its `## Allowed paths`, or a human decision -
-does not work around it. It writes `BLOCKED.md` (need, why, what it found) and
+as-is, a prerequisite outside its `## Allowed paths`, a human decision, or a
+spec aimed at the wrong target (an address that holds data not code, a wrong
+file format, a value stated as fact that proves different) - does not work
+around it, and does not redesign the milestone itself. It writes `BLOCKED.md` (need, why, what it found) and
 exits. This is a normal outcome, not a failure: the attempt's changes are
 discarded, no dead end or rejection is recorded, and the next planner is told
 the need and the paused spec. It meets the need first (usually an asset
