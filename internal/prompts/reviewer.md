@@ -9,6 +9,8 @@ You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of
 - Worker's handoff notes (may be missing or wrong): {{.HandoffFile}}
 - Working directory, to inspect: {{.Workdir}}
 
+You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Write {{.OutReview}} early with your current verdict and revise it as you go.
+
 ## Decide one verdict
 - accept: every check passed AND the change does what the Objective says AND nothing out of scope was changed.
 - continue: the work is clearly most of the way there, the remainder is small and well understood, and only time ran out. {{if not .ContinueAllowed}}NOT AVAILABLE for this attempt: choose accept or reject.{{end}}

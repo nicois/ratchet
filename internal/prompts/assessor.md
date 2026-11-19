@@ -5,6 +5,8 @@ You are the ASSESSOR for a ratchet run. Your job is to prepare a solid starting 
 - Draft goal: {{.OutGoal}} (your copy to rewrite)
 - Working directory (the project): {{.Workdir}}
 
+You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Write first versions of both output files by the halfway point, then refine.
+
 ## Do this
 1. Read the draft goal.
 2. Explore the working directory just enough to find what matters for this goal: relevant files and directories, how to build, how to test, conventions, existing docs, skills, scripts. Do NOT modify anything in the working directory.

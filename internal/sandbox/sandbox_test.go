@@ -24,8 +24,11 @@ func TestMountOrder(t *testing.T) {
 	hidden := t.TempDir()
 	run := filepath.Join(wt, ".ratchet", "runs", "r") // non-git layout: run dir inside workdir
 	out := filepath.Join(run, "out", "w")
+	sessions := filepath.Join(run, "sessions")
+	own := filepath.Join(sessions, "m001")
+	os.MkdirAll(own, 0o755)
 	cfg := config.Sandbox{Mode: config.SandboxBwrap, Writable: []string{"/cache"}, ReadOnly: []string{"/cache/cfg"}, Hide: []string{hidden, "/does/not/exist"}}
-	got, err := Wrap(cfg, Spec{Workdir: wt, WorkdirWritable: true, RunDir: run, OutDir: out}, []string{"agent"})
+	got, err := Wrap(cfg, Spec{Workdir: wt, WorkdirWritable: true, RunDir: run, OutDir: out, Hide: []string{sessions}, Writable: []string{own}}, []string{"agent"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +37,7 @@ func TestMountOrder(t *testing.T) {
 		"--ro-bind / /", "--tmpfs /tmp", "--tmpfs " + hidden,
 		"--bind-try /cache /cache", "--ro-bind-try /cache/cfg /cache/cfg",
 		"--bind " + wt + " " + wt, "--ro-bind " + wt + "/.git", "--ro-bind " + run + " " + run,
-		"--bind " + out + " " + out, "--chdir " + wt + " -- agent",
+		"--tmpfs " + sessions, "--bind " + own + " " + own, "--bind " + out + " " + out, "--chdir " + wt + " -- agent",
 	}
 	pos := 0
 	for _, o := range order {

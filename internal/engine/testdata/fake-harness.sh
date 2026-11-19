@@ -41,6 +41,8 @@ planner)
   if [ "$mode" = badroadmap ] && ! grep -q 'ROADMAP.md must contain' "$RATCHET_PROMPT_FILE"; then
     printf '# Roadmap\n\n1. just do it\n' > "$od/ROADMAP.md"
   else
+    # A retry must find the first try's files still in place.
+    if [ "$mode" = badroadmap ] && [ -s "$out" ]; then touch "$od/KEPT"; fi
     printf '# Roadmap\nRevised because: fake planner m%s\n\n1. the milestone planned now\n2. a rough next step\n' "$RATCHET_MILESTONE" > "$od/ROADMAP.md"
   fi
   if [ "$mode" = plannerescalate ]; then

@@ -34,6 +34,9 @@ type Spec struct {
 	// AssetsRoot is the shared asset store: always read-only (it may sit
 	// inside the working directory outside git).
 	AssetsRoot string
+	// Hide are directories (typically inside RunDir) replaced by an empty
+	// tmpfs; Writable entries inside them are still mounted afterwards.
+	Hide []string
 	// Writable are extra writable directories, mounted last (e.g. the
 	// staging directory a recipe builds an asset into).
 	Writable []string
@@ -103,6 +106,11 @@ func Wrap(cfg config.Sandbox, s Spec, argv []string) ([]string, error) {
 	}
 	if s.AssetsRoot != "" && exists(s.AssetsRoot) {
 		a = append(a, "--ro-bind", s.AssetsRoot, s.AssetsRoot)
+	}
+	for _, p := range s.Hide {
+		if exists(p) {
+			a = append(a, "--tmpfs", p)
+		}
 	}
 	for _, p := range s.Writable {
 		a = append(a, "--bind", p, p)

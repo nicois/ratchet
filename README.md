@@ -59,7 +59,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `milestones/NNN/attempt-K/` | worker/ratchet/reviewer | `HANDOFF.md`, `checks.md`, `diff.patch`, `review.md`, prompts |
 | `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |
 | `logs/` | ratchet | harness output per role invocation |
-| `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for diagnosing what it did |
+| `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for humans diagnosing what it did. Under bwrap, agents cannot read other agents' transcripts: they get only the handoff documents |
 
 ## Blocked workers and planner escalation
 
@@ -133,7 +133,11 @@ each one.
   a tampered worktree `.git` marker is restored. With the sandbox enabled these
   writes are refused by the kernel instead.
 - **Output formats are validated**; an invalid output is retried once with the
-  exact validation error, then the run escalates.
+  exact validation error, then the run escalates. The retry keeps the first
+  try's files to repair, and if the first try ran out of time it is told so.
+- **Every role is told its deadline** (a clock time) and to write its outputs
+  early. Planners are told not to investigate (download, decode, run tools):
+  an unknown fact becomes the next milestone instead.
 - **Right-sized milestones**: a spec with more than `max_deliverables` items is
   sent back to the planner. A rejected attempt whose worker used its whole
   time budget is not retried with the same spec: the planner is told the

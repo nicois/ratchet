@@ -432,7 +432,7 @@ type promptData struct {
 	// Output paths: the only files a role writes, all inside its OutDir.
 	OutDir, OutGoal, OutResources, OutState, OutSpec, OutDone, OutHandoff, OutReview string
 	MilestoneLabel                                                                   string
-	Attempt, MaxStateLines, WorkerMinutes                                            int
+	Attempt, MaxStateLines, WorkerMinutes, RoleMinutes                               int
 	ContinueAllowed                                                                  bool
 	History                                                                          []string
 	Notice, Feedback                                                                 string
@@ -534,14 +534,26 @@ var primaryOutput = map[string]string{
 // prepareOut creates a fresh OutDir for role, seeds it with copies of files
 // the role edits, and fills the Out* prompt fields.
 func (r *Run) prepareOut(role string, d *promptData, seed map[string]string) (string, error) {
+	return r.prepareOutKeep(role, d, seed, false)
+}
+
+// prepareOutKeep is prepareOut; keep=true leaves an earlier try's files in
+// place (seeding only missing ones) so a retry can repair them rather than
+// start over.
+func (r *Run) prepareOutKeep(role string, d *promptData, seed map[string]string, keep bool) (string, error) {
 	dir := r.P.OutDir(r.S.Milestone, r.S.Attempt, role)
-	if err := os.RemoveAll(dir); err != nil {
-		return "", err
+	if !keep {
+		if err := os.RemoveAll(dir); err != nil {
+			return "", err
+		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	for name, src := range seed {
+		if _, err := os.Stat(filepath.Join(dir, name)); keep && err == nil {
+			continue
+		}
 		if err := copyFile(src, filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
@@ -571,7 +583,10 @@ func (r *Run) sandboxSpec(role, outDir string, writable ...string) sandbox.Spec 
 		RunDir:          r.P.Dir,
 		OutDir:          outDir,
 		AssetsRoot:      r.P.AssetsRoot(),
-		Writable:        writable,
+		// Agents' transcripts are for humans; agents get only the handoff
+		// documents (their own session dir is re-exposed via writable).
+		Hide:     []string{filepath.Join(r.P.Dir, "sessions")},
+		Writable: writable,
 	}
 }
 
@@ -607,6 +622,9 @@ func (r *Run) checkEnv() []string { return r.assetEnv() }
 // invoke renders the role prompt and runs the harness once. d.OutDir must be
 // prepared (see prepareOut).
 func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData) (*harness.Result, error) {
+	rc := r.Cfg.Roles[role]
+	d.RoleMinutes = int(rc.MaxTime.Minutes())
+	d.Deadline = time.Now().Add(rc.MaxTime.Duration).Format("15:04 MST")
 	tmpl, err := prompts.Load(r.Cfg.PromptsDir, role)
 	if err != nil {
 		return nil, err
@@ -625,7 +643,6 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	if err := os.WriteFile(promptPath, b.Bytes(), 0o644); err != nil {
 		return nil, err
 	}
-	rc := r.Cfg.Roles[role]
 	td := harness.TemplateData{
 		Role: role, Workdir: r.S.Workdir, RunDir: r.P.Dir, PromptFile: promptPath,
 		OutDir: d.OutDir, OutputFile: filepath.Join(d.OutDir, primaryOutput[role]),
@@ -664,11 +681,12 @@ func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d pr
 			d.Feedback = verr.Error()
 			r.logf("%s output invalid, retrying: %v", role, verr)
 		}
-		out, err := r.prepareOut(role, &d, seed)
+		out, err := r.prepareOutKeep(role, &d, seed, try > 0)
 		if err != nil {
 			return "", err
 		}
-		if _, err := r.invoke(ctx, role, promptPath, d); err != nil {
+		res, err := r.invoke(ctx, role, promptPath, d)
+		if err != nil {
 			return "", err
 		}
 		if ctx.Err() != nil {
@@ -677,6 +695,11 @@ func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d pr
 		r.guardReadOnly(role)
 		if verr = validate(out); verr == nil {
 			return out, nil
+		}
+		if res.OutOfTime || res.TimedOut {
+			verr = fmt.Errorf("you were STOPPED for running out of time before your files were complete. "+
+				"Whatever you wrote is still in %s. Complete and fix those files FIRST, within your first few minutes, "+
+				"before any further reading or investigation. Problems found: %w", out, verr)
 		}
 	}
 	return "", fmt.Errorf("%s produced invalid output twice: %w", role, verr)
@@ -908,7 +931,6 @@ func (r *Run) stepWork(ctx context.Context) error {
 	}
 	d := r.baseData()
 	d.FilesystemNote = r.fsNote(config.RoleWorker)
-	d.Deadline = time.Now().Add(r.Cfg.Roles[config.RoleWorker].MaxTime.Duration).Format("15:04 MST")
 	var seed map[string]string
 	if r.isAssetMilestone() && r.S.PrevAttempt > 0 {
 		seed = map[string]string{outRecipe: r.P.Recipe(n, r.S.PrevAttempt), outPurpose: r.P.Purpose(n, r.S.PrevAttempt)}

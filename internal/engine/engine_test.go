@@ -698,6 +698,14 @@ func TestRoadmap(t *testing.T) {
 	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "ROADMAP.md must contain a line `Revised because") {
 		t.Fatal("planner was not told its roadmap lacked a reason")
 	}
+	// The retry repaired the first try's files rather than starting over.
+	if _, err := os.Stat(filepath.Join(r.P.OutDir(1, 0, "planner"), "KEPT")); err != nil {
+		t.Fatal("retry did not keep the first try's spec")
+	}
+	// Every role is told when it will be stopped.
+	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "You will be STOPPED at") || !strings.Contains(p, "You do NOT investigate") {
+		t.Fatal("planner prompt lacks its deadline / no-investigation rule")
+	}
 	// The kept roadmap is the latest valid one, shown in status as advisory.
 	if rm := readFile(r.P.Roadmap()); !strings.Contains(rm, "Revised because: fake planner m1") {
 		t.Fatalf("roadmap: %q", rm)
