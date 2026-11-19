@@ -1,0 +1,247 @@
+package engine
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Phase string
+
+const (
+	PhaseAssess       Phase = "assess"
+	PhaseAwaitConfirm Phase = "awaiting_confirmation"
+	PhasePlan         Phase = "plan"
+	PhaseWork         Phase = "work"
+	PhaseCheck        Phase = "check"
+	PhaseReview       Phase = "review"
+	PhaseEscalated    Phase = "escalated"
+	PhaseComplete     Phase = "complete"
+	PhaseAborted      Phase = "aborted"
+)
+
+// Terminal phases stop the run loop; only a human action moves them on.
+func (p Phase) Stops() bool {
+	switch p {
+	case PhaseAwaitConfirm, PhaseEscalated, PhaseComplete, PhaseAborted:
+		return true
+	}
+	return false
+}
+
+// State is persisted as state.json in the run directory. It is the only
+// control-flow memory ratchet has.
+type State struct {
+	ID         string `json:"id"`
+	Slug       string `json:"slug"`
+	Phase      Phase  `json:"phase"`
+	Git        bool   `json:"git"`
+	RepoRoot   string `json:"repo_root,omitempty"`
+	Workdir    string `json:"workdir"`
+	Branch     string `json:"branch,omitempty"`
+	BaseCommit string `json:"base_commit,omitempty"`
+	Notch      string `json:"notch,omitempty"` // last accepted commit
+	ConfigPath string `json:"config_path,omitempty"`
+
+	Milestone      int    `json:"milestone"`
+	MilestoneTitle string `json:"milestone_title,omitempty"`
+	Attempt        int    `json:"attempt"`
+	PrevAttempt    int    `json:"prev_attempt,omitempty"` // set while continuing
+	Rejections     int    `json:"rejections"`
+	Continuations  int    `json:"continuations"`
+	ChecksPassed   bool   `json:"checks_passed"`
+	Accepted       int    `json:"accepted"`
+
+	ConsecutiveAbandoned int    `json:"consecutive_abandoned"`
+	AutoConfirm          bool   `json:"auto_confirm,omitempty"`
+	GoalHash             string `json:"goal_hash,omitempty"`
+	Notice               string `json:"notice,omitempty"` // message for the next planner
+	EscalationReason     string `json:"escalation_reason,omitempty"`
+	ResumePhase          Phase  `json:"resume_phase,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Layout of a run directory.
+type Paths struct{ Dir string }
+
+func (p Paths) State() string        { return filepath.Join(p.Dir, "state.json") }
+func (p Paths) Lock() string         { return filepath.Join(p.Dir, "lock") }
+func (p Paths) Pid() string          { return filepath.Join(p.Dir, "runner.pid") }
+func (p Paths) Ledger() string       { return filepath.Join(p.Dir, "ledger.jsonl") }
+func (p Paths) Goal() string         { return filepath.Join(p.Dir, "GOAL.md") }
+func (p Paths) GoalLocked() string   { return filepath.Join(p.Dir, ".GOAL.confirmed.md") }
+func (p Paths) Resources() string    { return filepath.Join(p.Dir, "RESOURCES.md") }
+func (p Paths) StateDoc() string     { return filepath.Join(p.Dir, "STATE.md") }
+func (p Paths) DeadEnds() string     { return filepath.Join(p.Dir, "DEAD_ENDS.md") }
+func (p Paths) Done() string         { return filepath.Join(p.Dir, "DONE.md") }
+func (p Paths) GoalChecks() string   { return filepath.Join(p.Dir, "goal-checks.md") }
+func (p Paths) Logs() string         { return filepath.Join(p.Dir, "logs") }
+func (p Paths) RunnerLog() string    { return filepath.Join(p.Dir, "logs", "runner.log") }
+func (p Paths) AssessPrompt() string { return filepath.Join(p.Dir, "prompt-assessor.md") }
+
+func (p Paths) MilestoneDir(n int) string {
+	return filepath.Join(p.Dir, "milestones", fmt.Sprintf("%03d", n))
+}
+func (p Paths) Spec(n int) string { return filepath.Join(p.MilestoneDir(n), "spec.md") }
+func (p Paths) PlannerPrompt(n int) string {
+	return filepath.Join(p.MilestoneDir(n), "prompt-planner.md")
+}
+func (p Paths) AttemptDir(n, a int) string {
+	return filepath.Join(p.MilestoneDir(n), fmt.Sprintf("attempt-%d", a))
+}
+func (p Paths) Handoff(n, a int) string { return filepath.Join(p.AttemptDir(n, a), "HANDOFF.md") }
+func (p Paths) Checks(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "checks.md") }
+func (p Paths) Diff(n, a int) string    { return filepath.Join(p.AttemptDir(n, a), "diff.patch") }
+func (p Paths) Review(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "review.md") }
+func (p Paths) Prompt(n, a int, role string) string {
+	return filepath.Join(p.AttemptDir(n, a), "prompt-"+role+".md")
+}
+
+func loadState(p Paths) (*State, error) {
+	b, err := os.ReadFile(p.State())
+	if err != nil {
+		return nil, err
+	}
+	var s State
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("%s: %w", p.State(), err)
+	}
+	return &s, nil
+}
+
+func saveState(p Paths, s *State) error {
+	s.UpdatedAt = time.Now().UTC()
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(p.State(), append(b, '\n'))
+}
+
+// LedgerEntry is one append-only event.
+type LedgerEntry struct {
+	Time      time.Time `json:"time"`
+	Event     string    `json:"event"`
+	Milestone int       `json:"milestone,omitempty"`
+	Attempt   int       `json:"attempt,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	Commit    string    `json:"commit,omitempty"`
+	Detail    string    `json:"detail,omitempty"`
+}
+
+func appendLedger(p Paths, e LedgerEntry) error {
+	e.Time = time.Now().UTC()
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p.Ledger(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(b, '\n'))
+	return err
+}
+
+func readLedger(p Paths) ([]LedgerEntry, error) {
+	b, err := os.ReadFile(p.Ledger())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []LedgerEntry
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if line == "" {
+			continue
+		}
+		var e LedgerEntry
+		if json.Unmarshal([]byte(line), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// Lock takes an exclusive, non-blocking lock on the run directory.
+func Lock(p Paths) (func(), error) {
+	f, err := os.OpenFile(p.Lock(), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("run %s is in use by another ratchet process", p.Dir)
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+}
+
+func writeAtomic(path string, b []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readFile(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+func fileHash(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func nonEmpty(path string) bool {
+	return strings.TrimSpace(readFile(path)) != ""
+}
+
+func copyFile(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(dst, b)
+}
+
+func randomID() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slugify(s string) string {
+	words := strings.Fields(strings.ToLower(s))
+	if len(words) > 5 {
+		words = words[:5]
+	}
+	out := strings.Trim(nonSlug.ReplaceAllString(strings.Join(words, "-"), "-"), "-")
+	if len(out) > 32 {
+		out = strings.Trim(out[:32], "-")
+	}
+	if out == "" {
+		out = "run"
+	}
+	return out
+}

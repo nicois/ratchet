@@ -1,0 +1,780 @@
+// Package engine is ratchet's state machine. Each Step performs exactly one
+// phase transition and persists the result, so a run can be interrupted and
+// resumed at any point without relying on any agent's memory.
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+	"time"
+
+	"github.com/nicois/ratchet/internal/config"
+	"github.com/nicois/ratchet/internal/gitx"
+	"github.com/nicois/ratchet/internal/harness"
+	"github.com/nicois/ratchet/internal/prompts"
+	"github.com/nicois/ratchet/internal/spec"
+)
+
+// Run is an open ratchet run.
+type Run struct {
+	P   Paths
+	S   *State
+	Cfg *config.Config
+	// Log receives one-line progress messages (may be nil).
+	Log func(format string, args ...any)
+}
+
+// ErrStopped is returned by Loop when the run reaches a phase needing a human
+// or a limit.
+type Stopped struct {
+	Phase  Phase
+	Reason string
+	Limit  bool
+}
+
+func (s *Stopped) Error() string { return fmt.Sprintf("stopped in phase %s: %s", s.Phase, s.Reason) }
+
+// StateBase returns where runs are stored for dir: the shared git dir if dir
+// is in a repository, else dir/.ratchet.
+func StateBase(dir string) string {
+	if c := gitx.CommonDir(dir); c != "" {
+		return filepath.Join(c, "ratchet")
+	}
+	return filepath.Join(dir, ".ratchet")
+}
+
+// CurrentRunDir resolves the active run for dir.
+func CurrentRunDir(dir string) (string, error) {
+	base := StateBase(dir)
+	b, err := os.ReadFile(filepath.Join(base, "current"))
+	if err != nil {
+		return "", fmt.Errorf("no current ratchet run found under %s (use --run-dir, or `ratchet init`)", base)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// Open loads an existing run.
+func Open(dir, explicitConfig string) (*Run, error) {
+	p := Paths{Dir: dir}
+	s, err := loadState(p)
+	if err != nil {
+		return nil, err
+	}
+	cfgPath := explicitConfig
+	if cfgPath == "" {
+		cfgPath = s.ConfigPath
+	}
+	cfg, _, err := config.Load(s.RepoRoot, cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	return &Run{P: p, S: s, Cfg: cfg}, nil
+}
+
+type InitOptions struct {
+	Dir          string // where ratchet was invoked
+	Goal         string
+	Slug         string
+	ConfigPath   string
+	SkipGitCheck bool
+	AllowDirty   bool
+	AutoConfirm  bool
+	SkipAssessor bool
+}
+
+// Init creates a run (and, in a repository, a worktree on a new branch).
+func Init(o InitOptions) (*Run, error) {
+	dir, err := filepath.Abs(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(o.Goal) == "" {
+		return nil, errors.New("goal is empty")
+	}
+	top := gitx.TopLevel(dir)
+	if top == "" && !o.SkipGitCheck {
+		return nil, fmt.Errorf("%s is not inside a git repository. Ratchet would edit files in place with no rollback on rejection; pass --skip-git-check to accept that", dir)
+	}
+	cfgPath := o.ConfigPath
+	if cfgPath != "" {
+		if cfgPath, err = filepath.Abs(cfgPath); err != nil {
+			return nil, err
+		}
+	}
+	cfg, _, err := config.Load(top, cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	slug := o.Slug
+	if slug == "" {
+		slug = slugify(o.Goal)
+	}
+	id := slug + "-" + randomID()
+	s := &State{
+		ID: id, Slug: slug, Git: top != "", RepoRoot: top, Workdir: dir,
+		ConfigPath: cfgPath, AutoConfirm: o.AutoConfirm, Phase: PhaseAssess,
+		CreatedAt: time.Now().UTC(),
+	}
+	if s.Git {
+		dirty, err := gitx.Dirty(top)
+		if err != nil {
+			return nil, err
+		}
+		if dirty && !o.AllowDirty {
+			return nil, fmt.Errorf("%s has uncommitted changes; the ratchet worktree branches from HEAD and would not include them. Commit or stash first, or pass --allow-dirty", top)
+		}
+		head, err := gitx.Head(top)
+		if err != nil {
+			return nil, err
+		}
+		root := cfg.WorktreeRoot
+		if root == "" {
+			root = filepath.Join(filepath.Dir(top), filepath.Base(top)+".ratchet")
+		}
+		s.Workdir = filepath.Join(root, id)
+		s.Branch = "ratchet/" + id
+		s.BaseCommit, s.Notch = head, head
+		if err := gitx.AddWorktree(top, s.Workdir, s.Branch, head); err != nil {
+			return nil, err
+		}
+	}
+	base := StateBase(dir)
+	p := Paths{Dir: filepath.Join(base, "runs", id)}
+	if err := os.MkdirAll(p.Logs(), 0o755); err != nil {
+		return nil, err
+	}
+	goal := fmt.Sprintf("# Goal (draft)\n\n## Goal\n%s\n", strings.TrimSpace(o.Goal))
+	files := map[string]string{
+		p.Goal():      goal,
+		p.StateDoc():  "# State\n\n## Done so far\n- nothing yet\n",
+		p.DeadEnds():  "# Dead ends\n\nApproaches that were tried and rejected. Do not repeat them.\n\n",
+		p.Resources(): "",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, "current"), []byte(p.Dir+"\n"), 0o644); err != nil {
+		return nil, err
+	}
+	if o.SkipAssessor {
+		s.Phase = PhaseAwaitConfirm
+	}
+	r := &Run{P: p, S: s, Cfg: cfg}
+	if err := appendLedger(p, LedgerEntry{Event: "init", Detail: fmt.Sprintf("workdir=%s branch=%s", s.Workdir, s.Branch)}); err != nil {
+		return nil, err
+	}
+	return r, r.save()
+}
+
+func (r *Run) save() error { return saveState(r.P, r.S) }
+
+func (r *Run) logf(format string, args ...any) {
+	if r.Log != nil {
+		r.Log(format, args...)
+	}
+}
+
+func (r *Run) ledger(event, detail string) {
+	_ = appendLedger(r.P, LedgerEntry{
+		Event: event, Milestone: r.S.Milestone, Attempt: r.S.Attempt,
+		Title: r.S.MilestoneTitle, Commit: r.S.Notch, Detail: detail,
+	})
+	r.logf("%s m%03d a%d: %s", event, r.S.Milestone, r.S.Attempt, firstLine(detail))
+}
+
+// escalate parks the run until a human intervenes.
+func (r *Run) escalate(reason string) error {
+	r.S.ResumePhase = r.S.Phase
+	r.S.Phase = PhaseEscalated
+	r.S.EscalationReason = reason
+	r.ledger("escalated", reason)
+	return r.save()
+}
+
+// Confirm locks the goal and starts planning.
+func (r *Run) Confirm() error {
+	if r.S.Phase != PhaseAwaitConfirm {
+		return fmt.Errorf("run is in phase %s, not %s", r.S.Phase, PhaseAwaitConfirm)
+	}
+	if err := validateGoal(readFile(r.P.Goal())); err != nil {
+		return fmt.Errorf("%s is not ready: %w", r.P.Goal(), err)
+	}
+	if err := copyFile(r.P.Goal(), r.P.GoalLocked()); err != nil {
+		return err
+	}
+	r.S.GoalHash = fileHash(r.P.Goal())
+	r.S.Phase = PhasePlan
+	r.ledger("confirmed", "goal locked")
+	return r.save()
+}
+
+func validateGoal(text string) error {
+	var errs []string
+	low := strings.ToLower(text)
+	for _, h := range []string{"## goal", "## definition of done"} {
+		if !strings.Contains(low, h) {
+			errs = append(errs, "missing section "+h)
+		}
+	}
+	if len(spec.ChecksBlock(text)) == 0 {
+		errs = append(errs, "no goal check commands in a ```checks block under ## Definition of done")
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// Resume moves an escalated run back to the phase it stopped in (or to
+// phase if non-empty) and passes note to the next planner.
+func (r *Run) Resume(phase Phase, note string) error {
+	if r.S.Phase != PhaseEscalated && phase == "" {
+		return fmt.Errorf("run is in phase %s; nothing to resume", r.S.Phase)
+	}
+	target := phase
+	if target == "" {
+		target = r.S.ResumePhase
+	}
+	if target == "" {
+		target = PhasePlan
+	}
+	r.S.Phase = target
+	r.S.EscalationReason = ""
+	r.S.ConsecutiveAbandoned = 0
+	if target == PhasePlan && r.S.Git {
+		// A fresh plan supersedes whatever milestone was in flight; the
+		// planner will take the next milestone number.
+		if err := gitx.ResetHard(r.S.Workdir, r.S.Notch); err != nil {
+			return err
+		}
+	}
+	if note != "" {
+		r.S.Notice = strings.TrimSpace(r.S.Notice + "\nHuman guidance: " + note)
+	}
+	r.ledger("resumed", fmt.Sprintf("phase=%s note=%s", target, note))
+	return r.save()
+}
+
+func (r *Run) Abort(reason string) error {
+	r.S.Phase = PhaseAborted
+	r.ledger("aborted", reason)
+	return r.save()
+}
+
+// Loop steps until the run stops, maxIter planning rounds have run, or the
+// deadline passes. It returns *Stopped (or nil on completion).
+//
+// Two contexts give a graceful shutdown: when drain is cancelled the loop
+// finishes the phase in progress (the agent session runs to completion) and
+// stops before the next one. When ctx is cancelled the running agent is
+// killed and the in-flight phase is rolled back so it reruns cleanly.
+func (r *Run) Loop(ctx, drain context.Context, maxIter int, deadline time.Time) error {
+	if maxIter <= 0 {
+		maxIter = r.Cfg.Limits.MaxIterations
+	}
+	plans := 0
+	for {
+		if r.S.Phase == PhaseComplete {
+			return nil
+		}
+		if r.S.Phase.Stops() {
+			return &Stopped{Phase: r.S.Phase, Reason: r.stopReason()}
+		}
+		if r.S.Phase == PhasePlan {
+			if plans >= maxIter {
+				return &Stopped{Phase: r.S.Phase, Reason: fmt.Sprintf("iteration limit (%d) reached", maxIter), Limit: true}
+			}
+			plans++
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return &Stopped{Phase: r.S.Phase, Reason: "wall-clock limit reached", Limit: true}
+		}
+		if ctx.Err() != nil || drain.Err() != nil {
+			return &Stopped{Phase: r.S.Phase, Reason: fmt.Sprintf("stopped on request; state is consistent, next phase is %s. Run `ratchet run` to continue", r.S.Phase), Limit: true}
+		}
+		if err := r.Step(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+func (r *Run) stopReason() string {
+	switch r.S.Phase {
+	case PhaseAwaitConfirm:
+		return fmt.Sprintf("review and edit %s, then run `ratchet confirm`", r.P.Goal())
+	case PhaseEscalated:
+		return r.S.EscalationReason
+	case PhaseAborted:
+		return "aborted"
+	}
+	return string(r.S.Phase)
+}
+
+// Step performs one phase transition.
+func (r *Run) Step(ctx context.Context) error {
+	var err error
+	switch r.S.Phase {
+	case PhaseAssess:
+		err = r.stepAssess(ctx)
+	case PhasePlan:
+		err = r.stepPlan(ctx)
+	case PhaseWork:
+		err = r.stepWork(ctx)
+	case PhaseCheck:
+		err = r.stepCheck(ctx)
+	case PhaseReview:
+		err = r.stepReview(ctx)
+	default:
+		return &Stopped{Phase: r.S.Phase, Reason: r.stopReason()}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			// Hard interrupt: undo the partial phase; it reruns on the next run.
+			r.rollbackInflight()
+			return &Stopped{Phase: r.S.Phase, Reason: fmt.Sprintf("interrupted during %s; partial work was rolled back and the phase will rerun. Run `ratchet run` to continue", r.S.Phase), Limit: true}
+		}
+		if eerr := r.escalate(err.Error()); eerr != nil {
+			return errors.Join(err, eerr)
+		}
+	}
+	return nil
+}
+
+// rollbackInflight returns the run to the start of its current phase after a
+// hard interrupt. Phase and counters are untouched (they only change when a
+// phase completes), so only on-disk side effects need undoing.
+func (r *Run) rollbackInflight() {
+	n, a := r.S.Milestone, r.S.Attempt
+	switch r.S.Phase {
+	case PhaseWork:
+		_ = os.Remove(r.P.Handoff(n, a))
+	case PhaseReview:
+		_ = os.Remove(r.P.Review(n, a))
+	case PhasePlan:
+		_ = os.Remove(r.P.Done())
+	}
+	if r.S.GoalHash != "" && fileHash(r.P.Goal()) != r.S.GoalHash {
+		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
+	}
+	if r.S.Git {
+		// HEAD is the notch, or the previous candidate when continuing.
+		_ = gitx.ResetHard(r.S.Workdir, "HEAD")
+	}
+	r.ledger("interrupted", "rolled back partial "+string(r.S.Phase))
+}
+
+// promptData is what role prompt templates can reference.
+type promptData struct {
+	GoalFile, ResourcesFile, StateFile, DeadEndsFile, DoneFile string
+	Workdir, RunDir                                            string
+	SpecFile, HandoffFile, ChecksFile, DiffFile, ReviewFile    string
+	PrevHandoffFile, PrevReviewFile                            string
+	MilestoneLabel                                             string
+	Attempt, MaxStateLines, WorkerMinutes                      int
+	ContinueAllowed                                            bool
+	History                                                    []string
+	Notice, Feedback                                           string
+}
+
+func (r *Run) baseData() promptData {
+	n, a := r.S.Milestone, r.S.Attempt
+	d := promptData{
+		GoalFile: r.P.Goal(), ResourcesFile: r.P.Resources(), StateFile: r.P.StateDoc(),
+		DeadEndsFile: r.P.DeadEnds(), DoneFile: r.P.Done(),
+		Workdir: r.S.Workdir, RunDir: r.P.Dir,
+		SpecFile: r.P.Spec(n), HandoffFile: r.P.Handoff(n, a), ChecksFile: r.P.Checks(n, a),
+		DiffFile: r.P.Diff(n, a), ReviewFile: r.P.Review(n, a),
+		MilestoneLabel: fmt.Sprintf("%03d", n), Attempt: a,
+		MaxStateLines:   r.Cfg.Limits.MaxStateLines,
+		WorkerMinutes:   int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes()),
+		ContinueAllowed: r.S.Continuations < r.Cfg.Limits.MaxContinuations,
+		Notice:          r.S.Notice,
+	}
+	if r.S.PrevAttempt > 0 {
+		d.PrevHandoffFile = r.P.Handoff(n, r.S.PrevAttempt)
+		d.PrevReviewFile = r.P.Review(n, r.S.PrevAttempt)
+	}
+	return d
+}
+
+// invoke renders the role prompt and runs the harness once.
+func (r *Run) invoke(ctx context.Context, role, promptPath, output string, d promptData) (*harness.Result, error) {
+	tmpl, err := prompts.Load(r.Cfg.PromptsDir, role)
+	if err != nil {
+		return nil, err
+	}
+	t, err := template.New(role).Parse(tmpl)
+	if err != nil {
+		return nil, fmt.Errorf("prompt template %s: %w", role, err)
+	}
+	var b bytes.Buffer
+	if err := t.Execute(&b, d); err != nil {
+		return nil, fmt.Errorf("prompt template %s: %w", role, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(promptPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(promptPath, b.Bytes(), 0o644); err != nil {
+		return nil, err
+	}
+	rc := r.Cfg.Roles[role]
+	td := harness.TemplateData{
+		Role: role, Workdir: r.S.Workdir, RunDir: r.P.Dir, PromptFile: promptPath,
+		OutputFile: output, MaxTimeSeconds: int(rc.MaxTime.Seconds()),
+		Milestone: r.S.Milestone, Attempt: r.S.Attempt,
+	}
+	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
+	r.logf("running %s (m%03d a%d, budget %s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration)
+	res, err := harness.Run(ctx, r.Cfg, td, log)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 || res.TimedOut {
+		r.logf("%s exited %d (timed out: %v); see %s", role, res.ExitCode, res.TimedOut, log)
+	}
+	return res, nil
+}
+
+// invokeValidated runs a role, validates its output, and retries once with
+// the validation error as feedback.
+func (r *Run) invokeValidated(ctx context.Context, role, promptPath, output string, d promptData, validate func() error) error {
+	var verr error
+	for try := 0; try < 2; try++ {
+		if try > 0 {
+			d.Feedback = verr.Error()
+			r.logf("%s output invalid, retrying: %v", role, verr)
+		}
+		if _, err := r.invoke(ctx, role, promptPath, output, d); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.guardReadOnly(role)
+		if verr = validate(); verr == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s produced invalid output twice: %w", role, verr)
+}
+
+// guardReadOnly undoes edits by roles that must not touch the work tree or
+// the locked goal. In git mode the work tree is restored to HEAD.
+func (r *Run) guardReadOnly(role string) {
+	if r.S.GoalHash != "" && fileHash(r.P.Goal()) != r.S.GoalHash {
+		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
+		r.ledger("violation", role+" modified GOAL.md; restored")
+	}
+	if role == config.RoleWorker || !r.S.Git {
+		return
+	}
+	if dirty, _ := gitx.Dirty(r.S.Workdir); dirty {
+		_ = gitx.ResetHard(r.S.Workdir, "HEAD")
+		r.ledger("violation", role+" modified the work tree; changes discarded")
+	}
+}
+
+func (r *Run) stepAssess(ctx context.Context) error {
+	d := r.baseData()
+	err := r.invokeValidated(ctx, config.RoleAssessor, r.P.AssessPrompt(), r.P.Resources(), d, func() error {
+		var errs []string
+		if !nonEmpty(r.P.Resources()) {
+			errs = append(errs, r.P.Resources()+" is missing or empty")
+		}
+		if err := validateGoal(readFile(r.P.Goal())); err != nil {
+			errs = append(errs, r.P.Goal()+": "+err.Error())
+		}
+		if len(errs) > 0 {
+			return errors.New(strings.Join(errs, "; "))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	r.S.Phase = PhaseAwaitConfirm
+	r.ledger("assessed", "")
+	if err := r.save(); err != nil {
+		return err
+	}
+	if r.S.AutoConfirm {
+		return r.Confirm()
+	}
+	return nil
+}
+
+func (r *Run) history(n int) []string {
+	es, _ := readLedger(r.P)
+	var out []string
+	for _, e := range es {
+		switch e.Event {
+		case "accepted", "rejected", "continued", "abandoned", "done-refuted", "violation", "resumed":
+		default:
+			continue
+		}
+		out = append(out, fmt.Sprintf("m%03d a%d %s %q: %s", e.Milestone, e.Attempt, e.Event, e.Title, truncate(firstLine(e.Detail), 200)))
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out
+}
+
+func (r *Run) stepPlan(ctx context.Context) error {
+	if r.S.MilestoneTitle != "" || r.S.Milestone == 0 {
+		// Previous milestone finished (or none yet): plan a new number.
+		r.S.Milestone++
+		r.S.MilestoneTitle = ""
+	}
+	r.S.Attempt, r.S.PrevAttempt, r.S.Rejections, r.S.Continuations = 0, 0, 0, 0
+	_ = os.Remove(r.P.Done())
+	_ = os.Remove(r.P.Spec(r.S.Milestone))
+	d := r.baseData()
+	d.History = r.history(8)
+
+	var parsed *spec.Milestone
+	err := r.invokeValidated(ctx, config.RolePlanner, r.P.PlannerPrompt(r.S.Milestone), r.P.Spec(r.S.Milestone), d, func() error {
+		var errs []string
+		if err := spec.ValidateState(readFile(r.P.StateDoc()), r.Cfg.Limits.MaxStateLines); err != nil {
+			errs = append(errs, err.Error())
+		}
+		if nonEmpty(r.P.Done()) {
+			parsed = nil
+		} else {
+			m, err := spec.ParseMilestone(readFile(r.P.Spec(r.S.Milestone)))
+			if err != nil {
+				errs = append(errs, r.P.Spec(r.S.Milestone)+": "+err.Error())
+			}
+			parsed = m
+		}
+		if len(errs) > 0 {
+			return errors.New(strings.Join(errs, "; "))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	r.S.Notice = ""
+	if parsed == nil {
+		return r.verifyDone(ctx)
+	}
+	r.S.MilestoneTitle = parsed.Title
+	r.S.Attempt = 1
+	r.S.Phase = PhaseWork
+	r.ledger("planned", strings.Join(parsed.Checks, " && "))
+	return r.save()
+}
+
+// verifyDone runs the goal's own checks when the planner claims completion.
+func (r *Run) verifyDone(ctx context.Context) error {
+	cmds := spec.ChecksBlock(readFile(r.P.Goal()))
+	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration)
+	_ = os.WriteFile(r.P.GoalChecks(), []byte(FormatChecks("Goal checks", rs, pass)), 0o644)
+	if r.S.Git {
+		_ = gitx.ResetHard(r.S.Workdir, "HEAD")
+	}
+	if !pass {
+		r.S.Notice = fmt.Sprintf("You claimed the goal is done, but these goal checks failed: %s. Full output: %s", failedSummary(rs), r.P.GoalChecks())
+		r.ledger("done-refuted", r.S.Notice)
+		return r.save()
+	}
+	r.S.Phase = PhaseComplete
+	r.ledger("complete", readFile(r.P.Done()))
+	return r.save()
+}
+
+func (r *Run) stepWork(ctx context.Context) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	// Idempotent entry: discard leftovers from a crashed or killed earlier try.
+	if r.S.Git {
+		if err := gitx.ResetHard(r.S.Workdir, "HEAD"); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(r.P.Handoff(n, a))
+	if err := os.MkdirAll(r.P.AttemptDir(n, a), 0o755); err != nil {
+		return err
+	}
+	d := r.baseData()
+	res, err := r.invoke(ctx, config.RoleWorker, r.P.Prompt(n, a, config.RoleWorker), r.P.Handoff(n, a), d)
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r.guardReadOnly(config.RoleWorker)
+	if !nonEmpty(r.P.Handoff(n, a)) {
+		_ = os.WriteFile(r.P.Handoff(n, a), []byte(fmt.Sprintf("(ratchet) The worker wrote no handoff. Exit code %d, timed out: %v.\n", res.ExitCode, res.TimedOut)), 0o644)
+	}
+	if r.S.Git {
+		if _, err := gitx.CommitAll(r.S.Workdir, fmt.Sprintf("ratchet: m%03d attempt %d (candidate)", n, a)); err != nil {
+			return err
+		}
+	}
+	r.S.Phase = PhaseCheck
+	r.ledger("worked", fmt.Sprintf("exit=%d timed_out=%v duration=%s", res.ExitCode, res.TimedOut, res.Duration.Round(time.Second)))
+	return r.save()
+}
+
+func (r *Run) stepCheck(ctx context.Context) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	m, err := spec.ParseMilestone(readFile(r.P.Spec(n)))
+	if err != nil {
+		return fmt.Errorf("spec became invalid: %w", err)
+	}
+	rs, pass := RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := os.WriteFile(r.P.Checks(n, a), []byte(FormatChecks("Milestone checks", rs, pass)), 0o644); err != nil {
+		return err
+	}
+	diff := "(not a git run: no diff is available; inspect the files in the working directory)\n"
+	if r.S.Git {
+		// Checks must leave no trace in what gets committed.
+		if err := gitx.ResetHard(r.S.Workdir, "HEAD"); err != nil {
+			return err
+		}
+		if diff, err = gitx.Diff(r.S.Workdir, r.S.Notch); err != nil {
+			return err
+		}
+		if strings.TrimSpace(diff) == "" {
+			diff = "(empty: the worker changed nothing)\n"
+		}
+	}
+	if err := os.WriteFile(r.P.Diff(n, a), []byte(diff), 0o644); err != nil {
+		return err
+	}
+	r.S.ChecksPassed = pass
+	r.S.Phase = PhaseReview
+	r.ledger("checked", fmt.Sprintf("pass=%v %s", pass, failedSummary(rs)))
+	return r.save()
+}
+
+func (r *Run) stepReview(ctx context.Context) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	d := r.baseData()
+	var rev *spec.Review
+	err := r.invokeValidated(ctx, config.RoleReviewer, r.P.Prompt(n, a, config.RoleReviewer), r.P.Review(n, a), d, func() error {
+		var err error
+		rev, err = spec.ParseReview(readFile(r.P.Review(n, a)))
+		return err
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		// Two unusable reviews: fail safe.
+		rev = &spec.Review{Verdict: spec.Reject, Reason: "ratchet: no valid review was produced (" + err.Error() + ")", DeadEnd: "review could not be completed; work discarded"}
+	}
+	if rev.Verdict == spec.Accept && !r.S.ChecksPassed {
+		rev.Verdict = spec.Reject
+		rev.Reason = "ratchet override: reviewer accepted but checks failed. " + rev.Reason
+	}
+	if rev.Verdict == spec.Continue && r.S.Continuations >= r.Cfg.Limits.MaxContinuations {
+		rev.Verdict = spec.Reject
+		rev.Reason = "ratchet override: continuation limit reached. " + rev.Reason
+	}
+	if rev.Verdict == spec.Reject && rev.DeadEnd == "" {
+		rev.DeadEnd = firstLine(rev.Reason)
+	}
+	switch rev.Verdict {
+	case spec.Accept:
+		return r.accept(rev)
+	case spec.Continue:
+		r.S.Continuations++
+		r.S.PrevAttempt = a
+		r.S.Attempt++
+		r.S.Phase = PhaseWork
+		r.ledger("continued", rev.Reason)
+		return r.save()
+	default:
+		return r.reject(rev)
+	}
+}
+
+func (r *Run) accept(rev *spec.Review) error {
+	n := r.S.Milestone
+	if r.S.Git {
+		msg := fmt.Sprintf("ratchet(m%03d): %s\n\n%s\n\nRatchet-Run: %s", n, r.S.MilestoneTitle, rev.Reason, r.S.ID)
+		sha, err := gitx.Squash(r.S.Workdir, r.S.Notch, msg)
+		if err != nil {
+			return err
+		}
+		r.S.Notch = sha
+		_ = gitx.UpdateRef(r.S.Workdir, fmt.Sprintf("refs/ratchet/%s/notch/%03d", r.S.ID, n), sha)
+	}
+	r.S.Accepted++
+	r.S.ConsecutiveAbandoned = 0
+	r.S.Phase = PhasePlan
+	r.ledger("accepted", rev.Reason)
+	return r.save()
+}
+
+func (r *Run) reject(rev *spec.Review) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	if r.S.Git {
+		head, err := gitx.Head(r.S.Workdir)
+		if err != nil {
+			return err
+		}
+		_ = gitx.UpdateRef(r.S.Workdir, fmt.Sprintf("refs/ratchet/%s/rejected/%03d-%d", r.S.ID, n, a), head)
+		if err := gitx.ResetHard(r.S.Workdir, r.S.Notch); err != nil {
+			return err
+		}
+	}
+	line := fmt.Sprintf("- m%03d a%d (%s): %s\n", n, a, r.S.MilestoneTitle, oneLine(rev.DeadEnd))
+	if f, err := os.OpenFile(r.P.DeadEnds(), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
+		_, _ = f.WriteString(line)
+		f.Close()
+	}
+	detail := rev.Reason
+	if !r.S.Git {
+		detail += " (not a git run: changes were NOT rolled back)"
+	}
+	r.ledger("rejected", detail)
+	r.S.Rejections++
+	r.S.Continuations = 0
+	r.S.PrevAttempt = 0
+	if r.S.Rejections < r.Cfg.Limits.MaxRejections {
+		r.S.Attempt++
+		r.S.Phase = PhaseWork
+		return r.save()
+	}
+	r.S.ConsecutiveAbandoned++
+	r.ledger("abandoned", fmt.Sprintf("after %d rejections", r.S.Rejections))
+	if r.S.ConsecutiveAbandoned >= r.Cfg.Limits.MaxConsecutiveAbandon {
+		r.S.Phase = PhasePlan
+		return r.escalate(fmt.Sprintf("%d milestones in a row were abandoned; the plan needs human guidance (see %s). Resume with `ratchet resume --note \"...\"`", r.S.ConsecutiveAbandoned, r.P.DeadEnds()))
+	}
+	r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was abandoned after %d rejections. Plan a SMALLER or DIFFERENT milestone. Read the dead ends file first.", n, r.S.MilestoneTitle, r.S.Rejections)
+	r.S.Phase = PhasePlan
+	return r.save()
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}

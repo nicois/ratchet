@@ -1,0 +1,470 @@
+// Command ratchet drives a goal forward one small, verified milestone at a
+// time by invoking a fresh agent harness process for each role.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/nicois/ratchet/internal/config"
+	"github.com/nicois/ratchet/internal/engine"
+	"github.com/nicois/ratchet/internal/gitx"
+)
+
+var version = "dev"
+
+// Exit codes, documented in the README for calling agents.
+const (
+	exitOK        = 0
+	exitError     = 1
+	exitNeedHuman = 2 // awaiting confirmation, escalated or aborted
+	exitLimit     = 3 // iteration/wall-clock limit or interrupted; `ratchet run` continues
+)
+
+const usage = `ratchet: drive a goal forward in small, verified, committed milestones.
+
+Usage:
+  ratchet init (--goal TEXT | --goal-file FILE) [--yes] [--no-assess] [--skip-git-check] [--allow-dirty] [--slug S]
+  ratchet confirm
+  ratchet run [--max-iterations N] [--max-wall DURATION] [--detach]
+  ratchet step
+  ratchet status [--json]
+  ratchet wait [--json]
+  ratchet stop [--now]      stop a running (e.g. detached) run gracefully
+  ratchet resume [--note TEXT] [--phase PHASE]
+  ratchet abort [--reason TEXT]
+  ratchet config            print the effective configuration
+  ratchet version
+
+Common flags: --run-dir DIR (default: the current run for this repo/dir), --config FILE
+
+Signals: the first SIGINT/SIGTERM lets the running agent finish, records its
+result and stops; a second one kills the agent and rolls the partial phase back.
+Either way ` + "`ratchet run`" + ` continues from a consistent state.
+
+Exit codes: 0 ok/complete, 1 error, 2 needs a human, 3 limit reached (run again to continue).
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(exitError)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var code int
+	var err error
+	switch cmd {
+	case "init":
+		code, err = cmdInit(args)
+	case "confirm":
+		code, err = cmdSimple(args, func(r *engine.Run, _ *flag.FlagSet) error { return r.Confirm() })
+	case "run":
+		code, err = cmdRun(args, false)
+	case "step":
+		code, err = cmdRun(args, true)
+	case "status":
+		code, err = cmdStatus(args, false)
+	case "wait":
+		code, err = cmdStatus(args, true)
+	case "resume":
+		code, err = cmdResume(args)
+	case "stop":
+		code, err = cmdStop(args)
+	case "abort":
+		code, err = cmdAbort(args)
+	case "config":
+		code, err = cmdConfig(args)
+	case "version", "--version":
+		fmt.Println("ratchet", version)
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, usage)
+		code = exitError
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ratchet:", err)
+		if code == exitOK {
+			code = exitError
+		}
+	}
+	os.Exit(code)
+}
+
+type common struct {
+	runDir, config string
+	json           bool
+}
+
+func newFlags(name string, c *common) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&c.runDir, "run-dir", "", "run directory (default: current run)")
+	fs.StringVar(&c.config, "config", "", "extra config file")
+	return fs
+}
+
+func openRun(c *common) (*engine.Run, error) {
+	dir := c.runDir
+	if dir == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		if dir, err = engine.CurrentRunDir(cwd); err != nil {
+			return nil, err
+		}
+	}
+	r, err := engine.Open(dir, c.config)
+	if err != nil {
+		return nil, err
+	}
+	r.Log = func(f string, a ...any) {
+		fmt.Fprintf(os.Stderr, "%s ratchet: %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
+	}
+	return r, nil
+}
+
+func cmdInit(args []string) (int, error) {
+	var c common
+	fs := newFlags("init", &c)
+	goal := fs.String("goal", "", "the goal, as text")
+	goalFile := fs.String("goal-file", "", "read the goal from a file")
+	yes := fs.Bool("yes", false, "confirm the assessed goal automatically (skips the human gate)")
+	noAssess := fs.Bool("no-assess", false, "skip the assessor; write GOAL.md yourself before `confirm`")
+	skipGit := fs.Bool("skip-git-check", false, "allow running outside git (edits in place, no rollback)")
+	dirty := fs.Bool("allow-dirty", false, "allow uncommitted changes in the repo (they are NOT included)")
+	slug := fs.String("slug", "", "short name for the run/branch")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	text := *goal
+	if *goalFile != "" {
+		b, err := os.ReadFile(*goalFile)
+		if err != nil {
+			return exitError, err
+		}
+		text = string(b)
+	}
+	if text == "" && fs.NArg() > 0 {
+		text = strings.Join(fs.Args(), " ")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return exitError, err
+	}
+	r, err := engine.Init(engine.InitOptions{
+		Dir: cwd, Goal: text, Slug: *slug, ConfigPath: c.config,
+		SkipGitCheck: *skipGit, AllowDirty: *dirty, AutoConfirm: *yes, SkipAssessor: *noAssess,
+	})
+	if err != nil {
+		return exitError, err
+	}
+	r.Log = func(f string, a ...any) { fmt.Fprintf(os.Stderr, "ratchet: %s\n", fmt.Sprintf(f, a...)) }
+	ctx, _, stop := signalContexts()
+	defer stop()
+	if r.S.Phase == engine.PhaseAssess {
+		unlock, err := engine.Lock(r.P)
+		if err != nil {
+			return exitError, err
+		}
+		err = r.Step(ctx)
+		unlock()
+		var st *engine.Stopped
+		if errors.As(err, &st) {
+			fmt.Print(r.Status().Text())
+			return exitLimit, nil
+		}
+		if err != nil {
+			return exitError, err
+		}
+	}
+	fmt.Print(r.Status().Text())
+	return phaseCode(r.S.Phase), nil
+}
+
+func cmdSimple(args []string, f func(*engine.Run, *flag.FlagSet) error) (int, error) {
+	var c common
+	fs := newFlags("cmd", &c)
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	unlock, err := engine.Lock(r.P)
+	if err != nil {
+		return exitError, err
+	}
+	defer unlock()
+	if err := f(r, fs); err != nil {
+		return exitError, err
+	}
+	fmt.Print(r.Status().Text())
+	return exitOK, nil
+}
+
+func cmdResume(args []string) (int, error) {
+	var c common
+	fs := newFlags("resume", &c)
+	note := fs.String("note", "", "guidance passed to the next planner")
+	phase := fs.String("phase", "", "phase to resume in (default: where it stopped)")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	unlock, err := engine.Lock(r.P)
+	if err != nil {
+		return exitError, err
+	}
+	defer unlock()
+	if err := r.Resume(engine.Phase(*phase), *note); err != nil {
+		return exitError, err
+	}
+	fmt.Print(r.Status().Text())
+	return exitOK, nil
+}
+
+func cmdAbort(args []string) (int, error) {
+	var c common
+	fs := newFlags("abort", &c)
+	reason := fs.String("reason", "aborted by user", "why")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	unlock, err := engine.Lock(r.P)
+	if err != nil {
+		return exitError, err
+	}
+	defer unlock()
+	if err := r.Abort(*reason); err != nil {
+		return exitError, err
+	}
+	fmt.Print(r.Status().Text())
+	return exitOK, nil
+}
+
+func cmdRun(args []string, single bool) (int, error) {
+	var c common
+	fs := newFlags("run", &c)
+	maxIter := fs.Int("max-iterations", 0, "planning rounds before stopping (default from config)")
+	maxWall := fs.Duration("max-wall", 0, "stop after this long (e.g. 4h); 0 = no limit")
+	detach := fs.Bool("detach", false, "run in the background; use `ratchet wait` / `status`")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	if *detach && !single {
+		return detachRun(r, args)
+	}
+	unlock, err := engine.Lock(r.P)
+	if err != nil {
+		return exitError, err
+	}
+	defer unlock()
+	_ = os.WriteFile(r.P.Pid(), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644)
+	defer os.Remove(r.P.Pid())
+
+	ctx, drain, stop := signalContexts()
+	defer stop()
+	if single {
+		err = r.Step(ctx)
+	} else {
+		var deadline time.Time
+		if *maxWall > 0 {
+			deadline = time.Now().Add(*maxWall)
+		}
+		err = r.Loop(ctx, drain, *maxIter, deadline)
+	}
+	fmt.Print(r.Status().Text())
+	var st *engine.Stopped
+	if errors.As(err, &st) {
+		fmt.Fprintf(os.Stderr, "ratchet: %s\n", st.Reason)
+		if st.Limit {
+			return exitLimit, nil
+		}
+		return exitNeedHuman, nil
+	}
+	if err != nil {
+		return exitError, err
+	}
+	if single {
+		return exitOK, nil
+	}
+	return phaseCode(r.S.Phase), nil
+}
+
+// signalContexts implements two-stage shutdown. The first SIGINT/SIGTERM
+// cancels drain: the agent session in progress runs to completion, its phase
+// is recorded, and ratchet stops before the next phase. A second signal
+// cancels hard: the agent is killed and the partial phase is rolled back.
+func signalContexts() (hard, drain context.Context, stop func()) {
+	hard, cancelHard := context.WithCancel(context.Background())
+	drain, cancelDrain := context.WithCancel(context.Background())
+	ch := make(chan os.Signal, 2)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		n := 0
+		for range ch {
+			n++
+			if n == 1 {
+				fmt.Fprintln(os.Stderr, "ratchet: stopping after the current phase finishes (the running agent is allowed to complete). Signal again to stop immediately and roll back the partial phase.")
+				cancelDrain()
+				continue
+			}
+			fmt.Fprintln(os.Stderr, "ratchet: stopping now; killing the agent and rolling back the partial phase.")
+			cancelHard()
+		}
+	}()
+	return hard, drain, func() { signal.Stop(ch); cancelDrain(); cancelHard() }
+}
+
+func cmdStop(args []string) (int, error) {
+	var c common
+	fs := newFlags("stop", &c)
+	now := fs.Bool("now", false, "kill the running agent and roll back the partial phase instead of letting it finish")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	b, err := os.ReadFile(r.P.Pid())
+	if err != nil {
+		return exitError, fmt.Errorf("no running ratchet for %s", r.P.Dir)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return exitError, fmt.Errorf("bad pid file %s", r.P.Pid())
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		return exitError, fmt.Errorf("signalling pid %d: %w", pid, err)
+	}
+	if *now {
+		time.Sleep(500 * time.Millisecond)
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+		fmt.Printf("ratchet: asked pid %d to stop immediately\n", pid)
+	} else {
+		fmt.Printf("ratchet: asked pid %d to stop after the current phase; `ratchet wait` to block until it has\n", pid)
+	}
+	return exitOK, nil
+}
+
+// detachRun re-executes ratchet in a new session with output to the runner log.
+func detachRun(r *engine.Run, args []string) (int, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return exitError, err
+	}
+	var child []string
+	for _, a := range args {
+		if a != "--detach" && a != "-detach" {
+			child = append(child, a)
+		}
+	}
+	child = append([]string{"run", "--run-dir", r.P.Dir}, child...)
+	logf, err := os.OpenFile(r.P.RunnerLog(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return exitError, err
+	}
+	defer logf.Close()
+	cmd := exec.Command(self, child...)
+	cmd.Dir = r.S.Workdir
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return exitError, err
+	}
+	fmt.Printf("ratchet: running in background (pid %d)\n  log:    %s\n  status: ratchet status --run-dir %s\n  wait:   ratchet wait --run-dir %s\n",
+		cmd.Process.Pid, r.P.RunnerLog(), r.P.Dir, r.P.Dir)
+	return exitOK, cmd.Process.Release()
+}
+
+func cmdStatus(args []string, wait bool) (int, error) {
+	var c common
+	fs := newFlags("status", &c)
+	fs.BoolVar(&c.json, "json", false, "machine-readable output")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	if wait {
+		for {
+			unlock, err := engine.Lock(r.P)
+			if err == nil {
+				unlock()
+				break
+			}
+			time.Sleep(3 * time.Second)
+		}
+		if r, err = openRun(&c); err != nil {
+			return exitError, err
+		}
+	}
+	s := r.Status()
+	if c.json {
+		b, _ := json.MarshalIndent(s, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Print(s.Text())
+	}
+	if wait {
+		return phaseCode(s.Phase), nil
+	}
+	return exitOK, nil
+}
+
+func cmdConfig(args []string) (int, error) {
+	var c common
+	fs := newFlags("config", &c)
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	cwd, _ := os.Getwd()
+	cfg, loaded, err := config.Load(gitx.TopLevel(cwd), c.config)
+	if err != nil {
+		return exitError, err
+	}
+	fmt.Println("# searched:", strings.Join(config.Paths(gitx.TopLevel(cwd), c.config), ", "))
+	fmt.Println("# loaded:  ", strings.Join(loaded, ", "))
+	b, err := cfg.Marshal()
+	if err != nil {
+		return exitError, err
+	}
+	fmt.Print(string(b))
+	return exitOK, nil
+}
+
+func phaseCode(p engine.Phase) int {
+	switch p {
+	case engine.PhaseComplete:
+		return exitOK
+	case engine.PhaseAwaitConfirm, engine.PhaseEscalated, engine.PhaseAborted:
+		return exitNeedHuman
+	}
+	return exitLimit
+}

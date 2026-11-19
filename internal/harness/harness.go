@@ -1,0 +1,157 @@
+// Package harness renders a role's command template and runs it as an
+// isolated child process with an enforced deadline.
+package harness
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"text/template"
+	"time"
+
+	"github.com/nicois/ratchet/internal/config"
+)
+
+// TemplateData is available to command templates as {{.Field}}. Every field
+// is also exported to the child as RATCHET_<UPPER_SNAKE> (e.g. RATCHET_RUN_DIR).
+type TemplateData struct {
+	Role           string
+	Workdir        string // where the agent works (worktree or cwd)
+	RunDir         string // ratchet state directory for this run
+	PromptFile     string // rendered prompt for this invocation
+	OutputFile     string // the primary file this role must write
+	MaxTimeSeconds int
+	Milestone      int
+	Attempt        int
+}
+
+func (d TemplateData) env() []string {
+	return []string{
+		"RATCHET_ROLE=" + d.Role,
+		"RATCHET_WORKDIR=" + d.Workdir,
+		"RATCHET_RUN_DIR=" + d.RunDir,
+		"RATCHET_PROMPT_FILE=" + d.PromptFile,
+		"RATCHET_OUTPUT_FILE=" + d.OutputFile,
+		"RATCHET_MAX_TIME_SECONDS=" + strconv.Itoa(d.MaxTimeSeconds),
+		"RATCHET_MILESTONE=" + strconv.Itoa(d.Milestone),
+		"RATCHET_ATTEMPT=" + strconv.Itoa(d.Attempt),
+	}
+}
+
+// Render expands an argv template.
+func Render(tmpl []string, extra []string, d TemplateData) ([]string, error) {
+	var out []string
+	for _, el := range tmpl {
+		if el == config.ExtraArgsMarker {
+			out = append(out, extra...)
+			continue
+		}
+		t, err := template.New("arg").Option("missingkey=error").Parse(el)
+		if err != nil {
+			return nil, fmt.Errorf("command template %q: %w", el, err)
+		}
+		var b bytes.Buffer
+		if err := t.Execute(&b, d); err != nil {
+			return nil, fmt.Errorf("command template %q: %w", el, err)
+		}
+		out = append(out, b.String())
+	}
+	if len(out) == 0 {
+		return nil, errors.New("rendered command is empty")
+	}
+	return out, nil
+}
+
+type Result struct {
+	Argv     []string
+	ExitCode int
+	TimedOut bool
+	Duration time.Duration
+}
+
+// Run executes the role. stdout and stderr go to logPath. The process gets
+// its own process group so the whole tree is killed at the deadline.
+func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string) (*Result, error) {
+	role := cfg.Roles[d.Role]
+	argv, err := Render(cfg.CommandFor(d.Role), role.ExtraArgs, d)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Duration(d.MaxTimeSeconds)*time.Second + cfg.Limits.KillGrace.Duration
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+
+	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	defer logf.Close()
+	fmt.Fprintf(logf, "### ratchet %s %s\n### argv: %q\n", d.Role, time.Now().Format(time.RFC3339), argv)
+
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = d.Workdir
+	cmd.Env = buildEnv(cfg, role, d)
+	cmd.Stdin = nil
+	cmd.Stdout, cmd.Stderr = logf, logf
+	// Own process group: a terminal Ctrl-C reaches ratchet only, so ratchet
+	// decides whether to let the session finish. Pdeathsig stops the agent
+	// being orphaned if ratchet itself is killed.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 15 * time.Second
+
+	start := time.Now()
+	runErr := cmd.Run()
+	res := &Result{Argv: argv, Duration: time.Since(start)}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		res.TimedOut = true
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	var ee *exec.ExitError
+	switch {
+	case runErr == nil:
+	case errors.As(runErr, &ee):
+		res.ExitCode = ee.ExitCode()
+	case res.TimedOut:
+		res.ExitCode = -1
+	default:
+		return res, fmt.Errorf("starting %s: %w", argv[0], runErr)
+	}
+	fmt.Fprintf(logf, "### exit=%d timed_out=%v duration=%s\n", res.ExitCode, res.TimedOut, res.Duration.Round(time.Second))
+	return res, nil
+}
+
+func buildEnv(cfg *config.Config, role *config.Role, d TemplateData) []string {
+	drop := map[string]bool{}
+	for _, k := range cfg.Harness.EnvUnset {
+		drop[k] = true
+	}
+	set := map[string]string{}
+	for k, v := range cfg.Harness.Env {
+		set[k] = v
+	}
+	for k, v := range role.Env {
+		set[k] = v
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if drop[k] || strings.HasPrefix(k, "RATCHET_") {
+			continue
+		}
+		if _, over := set[k]; over {
+			continue
+		}
+		env = append(env, kv)
+	}
+	for k, v := range set {
+		env = append(env, k+"="+v)
+	}
+	return append(env, d.env()...)
+}

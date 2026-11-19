@@ -1,0 +1,270 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nicois/ratchet/internal/gitx"
+)
+
+// setup creates a git repo and a config pointing at the fake harness.
+func setup(t *testing.T, mode string) (repo, cfgPath string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	repo = filepath.Join(root, "repo")
+	must(t, os.MkdirAll(repo, 0o755))
+	git(t, repo, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(repo, "README"), []byte("x\n"), 0o644))
+	git(t, repo, "add", ".")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+
+	script, err := filepath.Abs("testdata/fake-harness.sh")
+	must(t, err)
+	cfgPath = filepath.Join(root, "cfg.yaml")
+	cfg := `harness:
+  command: ["bash", "` + script + `"]
+  env: {FAKE_MODE: "` + mode + `"}
+limits:
+  check_timeout: 10s
+  kill_grace: 5s
+roles:
+  worker: {max_time: 30s}
+`
+	must(t, os.WriteFile(cfgPath, []byte(cfg), 0o644))
+	return repo, cfgPath
+}
+
+func newRun(t *testing.T, mode string, auto bool) *Run {
+	repo, cfg := setup(t, mode)
+	r, err := Init(InitOptions{Dir: repo, Goal: "create hello.txt containing hi", ConfigPath: cfg, AutoConfirm: auto})
+	must(t, err)
+	r.Log = t.Logf
+	return r
+}
+
+func TestHappyPath(t *testing.T) {
+	r := newRun(t, "happy", false)
+	ctx := context.Background()
+	must(t, r.Step(ctx)) // assess
+	if r.S.Phase != PhaseAwaitConfirm {
+		t.Fatalf("phase after assess = %s", r.S.Phase)
+	}
+	var st *Stopped
+	if err := r.Loop(ctx, ctx, 5, time.Time{}); !errors.As(err, &st) || st.Phase != PhaseAwaitConfirm {
+		t.Fatalf("loop should stop for confirmation, got %v", err)
+	}
+	must(t, r.Confirm())
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase = %s, reason %s", r.S.Phase, r.S.EscalationReason)
+	}
+	if r.S.Accepted != 1 || r.S.Milestone != 2 {
+		t.Fatalf("accepted=%d milestone=%d", r.S.Accepted, r.S.Milestone)
+	}
+	// The branch has exactly one squashed notch commit on top of base.
+	log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Branch)
+	must(t, err)
+	if n := len(strings.Split(log, "\n")); n != 1 || !strings.Contains(log, "ratchet(m001): Create hello.txt") {
+		t.Fatalf("unexpected log:\n%s", log)
+	}
+	if dirty, _ := gitx.Dirty(r.S.Workdir); dirty {
+		t.Fatal("worktree left dirty")
+	}
+	// The main checkout is untouched.
+	if _, err := os.Stat(filepath.Join(r.S.RepoRoot, "hello.txt")); err == nil {
+		t.Fatal("main checkout was modified")
+	}
+	// State survives a reopen.
+	r2, err := Open(r.P.Dir, "")
+	must(t, err)
+	if r2.S.Phase != PhaseComplete {
+		t.Fatalf("reopened phase = %s", r2.S.Phase)
+	}
+	cur, err := CurrentRunDir(r.S.Workdir)
+	must(t, err)
+	if cur != r.P.Dir {
+		t.Fatalf("current run from worktree = %s, want %s", cur, r.P.Dir)
+	}
+}
+
+func TestRejectionsEscalate(t *testing.T) {
+	r := newRun(t, "reject", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx)) // assess + auto confirm
+	var st *Stopped
+	if err := r.Loop(ctx, ctx, 10, time.Time{}); !errors.As(err, &st) || st.Phase != PhaseEscalated {
+		t.Fatalf("want escalation, got %v (phase %s)", err, r.S.Phase)
+	}
+	// 2 rejections x 2 abandoned milestones.
+	dead := readFile(r.P.DeadEnds())
+	if n := strings.Count(dead, "\n- m"); n != 4 {
+		t.Fatalf("want 4 dead ends, got %d:\n%s", n, dead)
+	}
+	if r.S.Notch != r.S.BaseCommit {
+		t.Fatal("rejected work moved the notch")
+	}
+	if _, err := os.Stat(filepath.Join(r.S.Workdir, "hello.txt")); err == nil {
+		t.Fatal("rejected work was not rolled back")
+	}
+	out, err := gitx.Git(r.S.Workdir, "for-each-ref", "refs/ratchet/"+r.S.ID+"/rejected/")
+	must(t, err)
+	if n := len(strings.Split(out, "\n")); n != 4 {
+		t.Fatalf("want 4 rejected refs, got:\n%s", out)
+	}
+	// Resume with guidance clears the escalation and re-plans a new milestone.
+	before := r.S.Milestone
+	must(t, r.Resume("", "try something else"))
+	if r.S.Phase != PhasePlan || !strings.Contains(r.S.Notice, "try something else") {
+		t.Fatalf("resume: phase=%s notice=%q", r.S.Phase, r.S.Notice)
+	}
+	must(t, r.Step(ctx))
+	if r.S.Milestone != before+1 {
+		t.Fatalf("resume reused milestone number %d", r.S.Milestone)
+	}
+}
+
+func TestChecksOverrideLazyAccept(t *testing.T) {
+	r := newRun(t, "lazy", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	_ = r.Loop(ctx, ctx, 10, time.Time{})
+	if r.S.Accepted != 0 {
+		t.Fatal("milestone accepted although its checks failed")
+	}
+	es, _ := readLedger(r.P)
+	found := false
+	for _, e := range es {
+		if e.Event == "rejected" && strings.Contains(e.Detail, "ratchet override") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no override rejection in ledger")
+	}
+}
+
+func TestGuardsRestoreGoalAndWorktree(t *testing.T) {
+	r := newRun(t, "tamper", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx)) // assess + confirm
+	goal := readFile(r.P.Goal())
+	must(t, r.Step(ctx)) // plan (tampers)
+	if readFile(r.P.Goal()) != goal {
+		t.Fatal("GOAL.md tampering not reverted")
+	}
+	if _, err := os.Stat(filepath.Join(r.S.Workdir, "planner-junk.txt")); err == nil {
+		t.Fatal("planner edits to the worktree not discarded")
+	}
+}
+
+func TestNoGitRequiresFlag(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	if _, err := Init(InitOptions{Dir: dir, Goal: "x"}); err == nil || !strings.Contains(err.Error(), "--skip-git-check") {
+		t.Fatalf("want skip-git-check error, got %v", err)
+	}
+	r, err := Init(InitOptions{Dir: dir, Goal: "x", SkipGitCheck: true, SkipAssessor: true})
+	must(t, err)
+	if r.S.Git || r.S.Workdir != dir || !strings.HasPrefix(r.P.Dir, filepath.Join(dir, ".ratchet")) {
+		t.Fatalf("unexpected non-git state: %+v dir=%s", r.S, r.P.Dir)
+	}
+}
+
+func TestDirtyRepoRefused(t *testing.T) {
+	repo, cfg := setup(t, "happy")
+	must(t, os.WriteFile(filepath.Join(repo, "README"), []byte("changed\n"), 0o644))
+	if _, err := Init(InitOptions{Dir: repo, Goal: "x", ConfigPath: cfg}); err == nil || !strings.Contains(err.Error(), "uncommitted") {
+		t.Fatalf("want dirty error, got %v", err)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDrainLetsAgentFinish(t *testing.T) {
+	r := newRun(t, "happy", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx)) // assess + confirm
+	must(t, r.Step(ctx)) // plan
+	must(t, os.WriteFile(filepath.Join(r.P.Dir, "slow"), []byte("2"), 0o644))
+	drain, cancelDrain := context.WithCancel(ctx)
+	go func() { waitFor(t, filepath.Join(r.S.Workdir, "partial.txt")); cancelDrain() }()
+	var st *Stopped
+	if err := r.Loop(ctx, drain, 5, time.Time{}); !errors.As(err, &st) || !st.Limit {
+		t.Fatalf("want drained stop, got %v", err)
+	}
+	// The worker ran to completion and its phase was recorded.
+	if r.S.Phase != PhaseCheck || !nonEmpty(r.P.Handoff(1, 1)) {
+		t.Fatalf("phase=%s handoff=%q", r.S.Phase, readFile(r.P.Handoff(1, 1)))
+	}
+	if dirty, _ := gitx.Dirty(r.S.Workdir); dirty {
+		t.Fatal("candidate not committed")
+	}
+	must(t, os.Remove(filepath.Join(r.P.Dir, "slow")))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("did not complete after drain: %s", r.S.Phase)
+	}
+}
+
+func TestHardInterruptRollsBack(t *testing.T) {
+	r := newRun(t, "happy", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Step(ctx))
+	must(t, os.WriteFile(filepath.Join(r.P.Dir, "slow"), []byte("60"), 0o644))
+	hard, cancel := context.WithCancel(ctx)
+	go func() { waitFor(t, filepath.Join(r.S.Workdir, "partial.txt")); cancel() }()
+	start := time.Now()
+	var st *Stopped
+	if err := r.Loop(hard, hard, 5, time.Time{}); !errors.As(err, &st) {
+		t.Fatalf("want stop, got %v", err)
+	}
+	if time.Since(start) > 30*time.Second {
+		t.Fatal("agent was not killed promptly")
+	}
+	if r.S.Phase != PhaseWork || r.S.Attempt != 1 {
+		t.Fatalf("phase=%s attempt=%d", r.S.Phase, r.S.Attempt)
+	}
+	if _, err := os.Stat(filepath.Join(r.S.Workdir, "partial.txt")); err == nil {
+		t.Fatal("partial work not rolled back")
+	}
+	reopened, err := Open(r.P.Dir, "")
+	must(t, err)
+	reopened.Log = t.Logf
+	must(t, os.Remove(filepath.Join(r.P.Dir, "slow")))
+	must(t, reopened.Loop(ctx, ctx, 5, time.Time{}))
+	if reopened.S.Phase != PhaseComplete || reopened.S.Accepted != 1 {
+		t.Fatalf("resume after interrupt: phase=%s accepted=%d", reopened.S.Phase, reopened.S.Accepted)
+	}
+}
+
+func waitFor(t *testing.T, path string) {
+	for i := 0; i < 200; i++ {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("timed out waiting for %s", path)
+}

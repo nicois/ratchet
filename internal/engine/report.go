@@ -1,0 +1,111 @@
+package engine
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/nicois/ratchet/internal/gitx"
+)
+
+// Status is the machine-readable summary printed by `status --json`.
+type Status struct {
+	ID               string   `json:"id"`
+	Phase            Phase    `json:"phase"`
+	RunDir           string   `json:"run_dir"`
+	Workdir          string   `json:"workdir"`
+	Git              bool     `json:"git"`
+	Branch           string   `json:"branch,omitempty"`
+	BaseCommit       string   `json:"base_commit,omitempty"`
+	Notch            string   `json:"notch,omitempty"`
+	Milestone        int      `json:"milestone"`
+	MilestoneTitle   string   `json:"milestone_title,omitempty"`
+	Attempt          int      `json:"attempt"`
+	Accepted         int      `json:"accepted"`
+	Notches          []string `json:"notches,omitempty"`
+	EscalationReason string   `json:"escalation_reason,omitempty"`
+	Next             string   `json:"next"`
+	ReviewCommands   []string `json:"review_commands,omitempty"`
+	Files            Files    `json:"files"`
+}
+
+type Files struct {
+	Goal      string `json:"goal"`
+	State     string `json:"state"`
+	DeadEnds  string `json:"dead_ends"`
+	Resources string `json:"resources"`
+	Ledger    string `json:"ledger"`
+	Logs      string `json:"logs"`
+}
+
+func (r *Run) Status() Status {
+	s := Status{
+		ID: r.S.ID, Phase: r.S.Phase, RunDir: r.P.Dir, Workdir: r.S.Workdir, Git: r.S.Git,
+		Branch: r.S.Branch, BaseCommit: r.S.BaseCommit, Notch: r.S.Notch,
+		Milestone: r.S.Milestone, MilestoneTitle: r.S.MilestoneTitle, Attempt: r.S.Attempt,
+		Accepted: r.S.Accepted, EscalationReason: r.S.EscalationReason,
+		Files: Files{
+			Goal: r.P.Goal(), State: r.P.StateDoc(), DeadEnds: r.P.DeadEnds(),
+			Resources: r.P.Resources(), Ledger: r.P.Ledger(), Logs: r.P.Logs(),
+		},
+	}
+	if r.S.Git && r.S.Notch != r.S.BaseCommit {
+		if log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Notch); err == nil && log != "" {
+			s.Notches = strings.Split(log, "\n")
+		}
+	}
+	if r.S.Git {
+		base := r.S.BaseCommit
+		if len(base) > 12 {
+			base = base[:12]
+		}
+		s.ReviewCommands = []string{
+			fmt.Sprintf("git -C %s log --reverse %s..%s", r.S.RepoRoot, base, r.S.Branch),
+			fmt.Sprintf("git -C %s diff %s...%s", r.S.RepoRoot, base, r.S.Branch),
+		}
+	}
+	switch r.S.Phase {
+	case PhaseAwaitConfirm:
+		s.Next = fmt.Sprintf("human: review/edit %s, then `ratchet confirm`", r.P.Goal())
+	case PhaseEscalated:
+		s.Next = "human: read the escalation reason and dead ends, then `ratchet resume [--note \"guidance\"]` or `ratchet abort`"
+	case PhaseComplete:
+		s.Next = "human: review the branch (see review_commands), then merge or discard"
+	case PhaseAborted:
+		s.Next = "nothing; the run was aborted"
+	default:
+		s.Next = "`ratchet run` to continue"
+	}
+	return s
+}
+
+// Text renders a status for humans and calling agents.
+func (s Status) Text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "ratchet run %s\n", s.ID)
+	fmt.Fprintf(&b, "  phase:      %s\n", s.Phase)
+	if s.Milestone > 0 {
+		fmt.Fprintf(&b, "  milestone:  %03d attempt %d %s\n", s.Milestone, s.Attempt, s.MilestoneTitle)
+	}
+	fmt.Fprintf(&b, "  accepted:   %d milestone(s)\n", s.Accepted)
+	fmt.Fprintf(&b, "  workdir:    %s\n", s.Workdir)
+	if s.Git {
+		fmt.Fprintf(&b, "  branch:     %s\n", s.Branch)
+	} else {
+		b.WriteString("  git:        no (files edited in place, no rollback)\n")
+	}
+	fmt.Fprintf(&b, "  run dir:    %s\n", s.RunDir)
+	if s.EscalationReason != "" {
+		fmt.Fprintf(&b, "  escalated:  %s\n", s.EscalationReason)
+	}
+	if len(s.Notches) > 0 {
+		b.WriteString("  notches:\n")
+		for _, n := range s.Notches {
+			fmt.Fprintf(&b, "    %s\n", n)
+		}
+	}
+	for _, c := range s.ReviewCommands {
+		fmt.Fprintf(&b, "  review:     %s\n", c)
+	}
+	fmt.Fprintf(&b, "  next:       %s\n", s.Next)
+	return b.String()
+}
