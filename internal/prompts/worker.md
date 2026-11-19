@@ -7,8 +7,9 @@ Read the milestone spec: {{.SpecFile}}
 
 1. Check {{.CatalogFile}} first: if an asset there fits, copy its recipe.sh VERBATIM - ratchet then reuses it instantly.
 2. Otherwise write {{.OutRecipe}}: a bash script that builds the asset into the directory `$OUT` (it starts empty) and nothing else. Use /tmp for scratch. It must succeed when run again from scratch, so it must not rely on anything you did by hand.
-3. Write {{.OutPurpose}}: one line saying what the asset is and what it is for.
-4. Test it yourself: `OUT=$(mktemp -d) bash {{.OutRecipe}}` and run the spec's checks against the result (ratchet will mount the real build at {{.AssetsDir}}/{{.AssetName}}).
+3. Make the asset self-sufficient. Later steps run with a READ-ONLY home directory and a private, empty /tmp, and ratchet will not set anything up for them. If the tool needs environment variables, a writable config/cache/home directory, or particular flags, the recipe must also write a wrapper script in `$OUT/bin/` that provides them (e.g. `export XDG_CONFIG_HOME="$(mktemp -d)"` or `export HOME="$(mktemp -d)"`, then `exec` the real tool). Later steps call only the wrappers. Document the wrappers' usage in `$OUT/README`.
+4. Write {{.OutPurpose}}: one line saying what the asset is, its wrapper command(s), and what it is for.
+5. Test it yourself: `OUT=$(mktemp -d) bash {{.OutRecipe}}` and run the spec's checks against the result (ratchet will mount the real build at {{.AssetsDir}}/{{.AssetName}}).
 Ratchet runs your recipe itself afterwards; what you build by hand is discarded.
 {{else}}Do exactly what it says, in the working directory {{.Workdir}}. Nothing more.
 {{end}}
@@ -28,6 +29,7 @@ Their changes are already in the working directory. Finish the remainder only.
 ## Rules
 - Stay inside the spec. Anything listed under "Out of scope" is forbidden, and keep changes within its "Allowed paths".
 - Never put tools, downloads or large generated data in the working directory. If you need one again later, say so under `## Needs` in your handoff.
+- If an asset does not work as-is (e.g. it needs an environment variable or a writable config directory), you cannot change it: handle it in your own deliverable (set the variable in the probe script that calls it, so it is visible and reproducible) AND report it under `## Needs` so a corrected asset can be planned.
 - Outside the working directory, the only file you may write is {{.OutHandoff}}.
 - Do not run git commit, git reset, git checkout or git stash. Ratchet manages git.
 - Run the commands in the spec's ```checks block yourself before finishing.

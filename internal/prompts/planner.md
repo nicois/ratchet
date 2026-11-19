@@ -64,7 +64,8 @@ Rules for a good milestone:
 - Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it.
 - Never repeat anything listed in the dead ends file. Read it first.
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
-- Asset milestone checks test the asset where it will live, e.g. `test -x "$RATCHET_ASSETS/xtensa-objdump/bin/xtensa-objdump"` or `"$RATCHET_ASSETS/<name>/bin/tool" --version`.
+- Asset milestone checks must USE the tool exactly as later steps will - a real invocation of its wrapper in $RATCHET_ASSETS/<name>/bin on real input, not just `test -x` or `--version` - e.g. `"$RATCHET_ASSETS/xtensa-objdump/bin/xtensa-objdump" -D -b binary -m xtensa <file> | grep -q <expected>`. Checks run under the same restrictions as later steps (read-only home, private /tmp), so a tool that needs extra environment or a writable config directory fails here rather than later.
+- If history shows a worker hit a problem with an existing asset (for example it needed an environment variable to run), assets are immutable: plan a corrected asset under a new name (e.g. <name>-v2) whose wrapper handles it.
 - "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.
 
 B. Rewrite {{.OutState}} (a copy of the current state is already there; at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`, `## Likely next steps`. Keep it factual. It replaces the old content entirely.

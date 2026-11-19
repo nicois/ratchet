@@ -452,7 +452,7 @@ func (r *Run) fsNote(role string) string {
 	}
 	var b strings.Builder
 	b.WriteString("## Filesystem sandbox - read carefully\n")
-	b.WriteString("You run in a sandbox. /tmp is PRIVATE to this single process and is DELETED the moment you exit: nothing you put in /tmp survives to the acceptance checks or to any later step, and files left in /tmp (or anywhere outside the working directory) by earlier sessions are NOT present here. Deliverables (code, reports, small scripts) live in the working directory. Reusable tools, downloads and large data become read-only ASSETS under $RATCHET_ASSETS, created only by planned asset milestones. Your home directory and the rest of the filesystem are read-only.\n")
+	b.WriteString("You run in a sandbox. /tmp is PRIVATE to this single process and is DELETED the moment you exit: nothing you put in /tmp survives to the acceptance checks or to any later step, and files left in /tmp (or anywhere outside the working directory) by earlier sessions are NOT present here. Deliverables (code, reports, small scripts) live in the working directory. Reusable tools, downloads and large data become read-only ASSETS under $RATCHET_ASSETS, created only by planned asset milestones; run an asset through the wrapper scripts in its bin/, which provide any environment it needs. Your home directory and the rest of the filesystem are read-only, so a tool that wants to write its config or cache under your home must be pointed at a directory under /tmp.\n")
 	switch role {
 	case config.RoleWorker:
 		if r.isAssetMilestone() {
