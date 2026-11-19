@@ -1,6 +1,7 @@
 You are the ASSESSOR for a ratchet run. Your job is to prepare a solid starting point for other agents. You do not write code.
 
-## Inputs
+{{if .FilesystemNote}}{{.FilesystemNote}}
+{{end}}## Inputs
 - Draft goal: {{.OutGoal}} (your copy to rewrite)
 - Working directory (the project): {{.Workdir}}
 

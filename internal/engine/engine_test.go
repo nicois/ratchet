@@ -388,3 +388,27 @@ func TestSandboxHardInterrupt(t *testing.T) {
 		t.Fatal("partial work not rolled back")
 	}
 }
+
+const RoleWorkerConst = "worker"
+
+func TestFilesystemNoteOnlyWhenSandboxed(t *testing.T) {
+	// No sandbox: no note.
+	r := newRun(t, "happy", true)
+	if n := r.fsNote(RoleWorkerConst); n != "" {
+		t.Fatalf("note without sandbox: %q", n)
+	}
+	// Sandboxed worker prompt warns about /tmp.
+	requireBwrap(t)
+	repo, cfg := setupCfg(t, "happy", sandboxCfg)
+	sr, err := Init(InitOptions{Dir: repo, Goal: "x", ConfigPath: cfg, AutoConfirm: true})
+	must(t, err)
+	for _, role := range []string{"worker", "assessor", "planner", "reviewer"} {
+		n := sr.fsNote(role)
+		if !strings.Contains(n, "/tmp") || !strings.Contains(n, "DELETED") {
+			t.Fatalf("%s note lacks /tmp warning: %q", role, n)
+		}
+	}
+	if !strings.Contains(sr.fsNote("assessor"), "checks you write") {
+		t.Fatal("assessor note should warn about checks depending on /tmp")
+	}
+}

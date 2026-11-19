@@ -1,6 +1,7 @@
 You are the WORKER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of a ratchet run.
 
-## Your task
+{{if .FilesystemNote}}{{.FilesystemNote}}
+{{end}}## Your task
 Read the milestone spec: {{.SpecFile}}
 Do exactly what it says, in the working directory {{.Workdir}}. Nothing more.
 

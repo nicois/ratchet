@@ -421,6 +421,28 @@ type promptData struct {
 	ContinueAllowed                                                                  bool
 	History                                                                          []string
 	Notice, Feedback                                                                 string
+	FilesystemNote                                                                   string
+}
+
+// fsNote tells an agent the filesystem contract ratchet imposes under the
+// sandbox, so prompts (and the goals/checks agents write) never silently
+// assume /tmp or paths outside the working directory persist.
+func (r *Run) fsNote(role string) string {
+	if !sandbox.Enabled(r.Cfg.Sandbox) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Filesystem sandbox - read carefully\n")
+	b.WriteString("You run in a sandbox. /tmp is PRIVATE to this single process and is DELETED the moment you exit: nothing you put in /tmp survives to the acceptance checks or to any later step, and files left in /tmp (or anywhere outside the working directory) by earlier sessions are NOT present here. Keep every durable artifact - scripts, intermediate data, tools you build or download - inside the working directory. Your home directory and the rest of the filesystem are read-only.\n")
+	switch role {
+	case config.RoleWorker:
+		b.WriteString("Writable: the working directory and your output directory only.\n")
+	case config.RoleAssessor, config.RolePlanner:
+		b.WriteString("Writable: your output directory only; the working directory is read-only to you. The acceptance checks you write will run later in a fresh private /tmp against the working directory, so a check must depend only on files in the working directory - never on anything in /tmp, the home directory, or a tool at a /tmp path.\n")
+	case config.RoleReviewer:
+		b.WriteString("Writable: your output directory only.\n")
+	}
+	return b.String()
 }
 
 func (r *Run) baseData() promptData {
@@ -649,6 +671,7 @@ func (r *Run) guardReadOnly(role string) {
 
 func (r *Run) stepAssess(ctx context.Context) error {
 	d := r.baseData()
+	d.FilesystemNote = r.fsNote(config.RoleAssessor)
 	seed := map[string]string{outGoal: r.P.Goal()}
 	out, err := r.invokeValidated(ctx, config.RoleAssessor, r.P.AssessPrompt(), d, seed, func(out string) error {
 		var errs []string
@@ -708,6 +731,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	_ = os.Remove(r.P.Done())
 	_ = os.Remove(r.P.Spec(r.S.Milestone))
 	d := r.baseData()
+	d.FilesystemNote = r.fsNote(config.RolePlanner)
 	d.History = r.history(8)
 
 	var parsed *spec.Milestone
@@ -788,6 +812,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return err
 	}
 	d := r.baseData()
+	d.FilesystemNote = r.fsNote(config.RoleWorker)
 	out, err := r.prepareOut(config.RoleWorker, &d, nil)
 	if err != nil {
 		return err
@@ -855,6 +880,7 @@ func (r *Run) stepCheck(ctx context.Context) error {
 func (r *Run) stepReview(ctx context.Context) error {
 	n, a := r.S.Milestone, r.S.Attempt
 	d := r.baseData()
+	d.FilesystemNote = r.fsNote(config.RoleReviewer)
 	var rev *spec.Review
 	out, err := r.invokeValidated(ctx, config.RoleReviewer, r.P.Prompt(n, a, config.RoleReviewer), d, nil, func(out string) error {
 		var err error
