@@ -8,6 +8,10 @@ You are the PLANNER for a ratchet run. You choose ONE small next milestone. You 
 - Approaches that already failed: {{.DeadEndsFile}}
 - Working directory (look, do not modify): {{.Workdir}}
 
+## Assets available to this run (read-only, at {{.AssetsDir}}/<name>)
+{{.AssetsList}}
+Assets built by earlier runs of this repository (reusable): {{.CatalogFile}}
+
 ## Recent history
 {{if .History}}{{range .History}}- {{.}}
 {{end}}{{else}}- (none: this is the first milestone)
@@ -20,10 +24,18 @@ If the Definition of done in the goal is already fully met, write {{.OutDone}} e
 
 Otherwise:
 
+First choose the milestone KIND:
+- `code` (the default): changes files in the working directory. The deliverable belongs in the repository.
+- `asset: <name>`: produces a reusable, read-only ASSET outside the repository: a tool, a downloaded reference, a large derived dataset. Choose this when something is needed by more than one milestone (or by checks) but is not itself a deliverable. The worker writes a recipe; ratchet runs it and mounts the result at {{.AssetsDir}}/<name> for every later step. Assets never change: to improve one, plan a new name. Plan an asset milestone when a worker's handoff lists a need under `## Needs` (see history).
+Never plan a code milestone that commits tools, downloads or large generated data into the working directory; that is what assets are for.
+
 A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 
 ```
 # <milestone title, under 10 words>
+
+## Kind
+<code, or asset: <name> (lowercase letters, digits, . _ -)>
 
 ## Objective
 <one or two sentences: what will be true afterwards>
@@ -37,6 +49,9 @@ A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 ## Out of scope
 <bullets: tempting things NOT to do in this milestone>
 
+## Allowed paths
+<code milestones: bullets of path globs the change should stay within, e.g. `probes/**`, `REPORT.md`. Omit for asset milestones.>
+
 ## Checks
 ```checks
 <one shell command per line, run from the working directory; each exits 0 only if the milestone is done>
@@ -49,6 +64,7 @@ Rules for a good milestone:
 - Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it.
 - Never repeat anything listed in the dead ends file. Read it first.
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
+- Asset milestone checks test the asset where it will live, e.g. `test -x "$RATCHET_ASSETS/xtensa-objdump/bin/xtensa-objdump"` or `"$RATCHET_ASSETS/<name>/bin/tool" --version`.
 - "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.
 
 B. Rewrite {{.OutState}} (a copy of the current state is already there; at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`, `## Likely next steps`. Keep it factual. It replaces the old content entirely.

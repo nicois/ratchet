@@ -60,7 +60,13 @@ type State struct {
 	Rejections     int    `json:"rejections"`
 	Continuations  int    `json:"continuations"`
 	ChecksPassed   bool   `json:"checks_passed"`
-	Accepted       int    `json:"accepted"`
+	// Asset milestones (MilestoneKind == "asset").
+	MilestoneKind       string `json:"milestone_kind,omitempty"`
+	MilestoneAsset      string `json:"milestone_asset,omitempty"`
+	Candidate           string `json:"candidate,omitempty"` // built content dir awaiting review
+	CandidateRecipeHash string `json:"candidate_recipe_hash,omitempty"`
+	CandidateReused     bool   `json:"candidate_reused,omitempty"` // came from the shared store
+	Accepted            int    `json:"accepted"`
 
 	ConsecutiveAbandoned int    `json:"consecutive_abandoned"`
 	AutoConfirm          bool   `json:"auto_confirm,omitempty"`
@@ -91,6 +97,14 @@ func (p Paths) Logs() string         { return filepath.Join(p.Dir, "logs") }
 func (p Paths) RunnerLog() string    { return filepath.Join(p.Dir, "logs", "runner.log") }
 func (p Paths) AssessPrompt() string { return filepath.Join(p.Dir, "prompt-assessor.md") }
 
+// AssetsRoot is the shared asset store for every run in this state base.
+func (p Paths) AssetsRoot() string { return filepath.Join(filepath.Dir(filepath.Dir(p.Dir)), "assets") }
+
+// AssetsView holds one symlink per asset available to this run.
+func (p Paths) AssetsView() string { return filepath.Join(p.Dir, "assets") }
+func (p Paths) Manifest() string   { return filepath.Join(p.Dir, "assets.json") }
+func (p Paths) AssetsDoc() string  { return filepath.Join(p.Dir, "ASSETS.md") }
+
 func (p Paths) MilestoneDir(n int) string {
 	return filepath.Join(p.Dir, "milestones", fmt.Sprintf("%03d", n))
 }
@@ -105,6 +119,9 @@ func (p Paths) Handoff(n, a int) string { return filepath.Join(p.AttemptDir(n, a
 func (p Paths) Checks(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "checks.md") }
 func (p Paths) Diff(n, a int) string    { return filepath.Join(p.AttemptDir(n, a), "diff.patch") }
 func (p Paths) Review(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "review.md") }
+func (p Paths) Flags(n, a int) string   { return filepath.Join(p.AttemptDir(n, a), "flags.md") }
+func (p Paths) Recipe(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "recipe.sh") }
+func (p Paths) Purpose(n, a int) string { return filepath.Join(p.AttemptDir(n, a), "PURPOSE") }
 
 // OutDir is the fresh, writable directory for one role invocation. Roles
 // write only here; ratchet validates and copies results into the run state.

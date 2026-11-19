@@ -79,6 +79,8 @@ type Limits struct {
 	MaxStateLines         int      `yaml:"max_state_lines"`         // cap on STATE.md
 	CheckTimeout          Duration `yaml:"check_timeout"`           // per check command
 	KillGrace             Duration `yaml:"kill_grace"`              // added to role max_time before ratchet kills it
+	RecipeTimeout         Duration `yaml:"recipe_timeout"`          // building one asset from its recipe
+	MaxFileBytes          int64    `yaml:"max_file_bytes"`          // files above this in a code change are flagged
 }
 
 // Sandbox modes.
@@ -154,6 +156,8 @@ func Default() *Config {
 			MaxStateLines:         80,
 			CheckTimeout:          Duration{10 * time.Minute},
 			KillGrace:             Duration{2 * time.Minute},
+			RecipeTimeout:         Duration{30 * time.Minute},
+			MaxFileBytes:          1 << 20,
 		},
 	}
 }
@@ -272,6 +276,12 @@ func (c *Config) merge(b []byte) error {
 	}
 	if l.KillGrace.Duration != 0 {
 		c.Limits.KillGrace = l.KillGrace
+	}
+	if l.RecipeTimeout.Duration != 0 {
+		c.Limits.RecipeTimeout = l.RecipeTimeout
+	}
+	if l.MaxFileBytes != 0 {
+		c.Limits.MaxFileBytes = l.MaxFileBytes
 	}
 	if over.PromptsDir != "" {
 		c.PromptsDir = over.PromptsDir

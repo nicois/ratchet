@@ -11,11 +11,28 @@ import (
 	"strings"
 )
 
+// Milestone kinds.
+const (
+	KindCode  = "code"
+	KindAsset = "asset"
+)
+
 // Milestone is a planner-written spec.
 type Milestone struct {
 	Title  string
 	Checks []string
+	// Kind is KindCode (changes the working directory) or KindAsset
+	// (produces a reusable asset via a recipe; the working directory is
+	// read-only).
+	Kind string
+	// Asset is the asset's name for KindAsset.
+	Asset string
+	// AllowedPaths are globs the change is expected to stay within (code
+	// milestones). Changes outside them are flagged to the reviewer.
+	AllowedPaths []string
 }
+
+var assetNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Required sections of a milestone spec, in no particular order.
 var MilestoneSections = []string{"Objective", "Deliverable", "Out of scope", "Checks"}
@@ -47,10 +64,45 @@ func ParseMilestone(text string) (*Milestone, error) {
 		errs = append(errs, "no check commands: put at least one shell command in a ```checks fenced block under ## Checks")
 	}
 	errs = append(errs, GitProblems(m.Checks, secs["steps"])...)
+	m.Kind = KindCode
+	if kind, ok := secs["kind"]; ok {
+		k := strings.ToLower(firstNonEmpty(kind))
+		switch {
+		case k == "" || k == KindCode:
+		case strings.HasPrefix(k, KindAsset):
+			name := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(k, KindAsset), ":")), "`")
+			if !assetNameRE.MatchString(name) {
+				errs = append(errs, fmt.Sprintf("## Kind: asset name %q must match %s, e.g. `asset: xtensa-objdump`", name, assetNameRE))
+			}
+			m.Kind, m.Asset = KindAsset, name
+		default:
+			errs = append(errs, fmt.Sprintf("## Kind must be `code` or `asset: <name>`, got %q", k))
+		}
+	}
+	for _, l := range lines(secs["allowed paths"]) {
+		l = strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), "`")
+		if l != "" && !strings.HasPrefix(l, "#") {
+			m.AllowedPaths = append(m.AllowedPaths, l)
+		}
+	}
 	if len(errs) > 0 {
 		return m, errors.New(strings.Join(errs, "; "))
 	}
 	return m, nil
+}
+
+// Section returns the body of a "## name" section (case-insensitive), or "".
+func Section(text, name string) string {
+	return strings.TrimSpace(sections(text)[strings.ToLower(name)])
+}
+
+func firstNonEmpty(text string) string {
+	for _, l := range lines(text) {
+		if t := strings.TrimSpace(l); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // ChecksBlock returns the commands inside all ```checks fenced blocks.

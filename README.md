@@ -59,6 +59,48 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |
 | `logs/` | ratchet | harness output per role invocation |
 
+## Assets: reusable tools and data, under the same contract
+
+Things a run needs repeatedly but that are not deliverables (a cross-disassembler,
+a downloaded SDK, a large derived dataset) must not live in `/tmp` (wiped between
+steps under the sandbox) or be committed to the working directory. They become
+**assets**, and only through the normal milestone contract:
+
+- The planner plans an **asset milestone** (`## Kind` → `asset: <name>`), typically
+  because a worker listed it under `## Needs` in its handoff.
+- The worker writes `recipe.sh` (builds into `$OUT`) and `PURPOSE`. It cannot write
+  the working directory during an asset milestone.
+- Ratchet runs the recipe itself, in a sandbox whose only writable path is `$OUT`,
+  then runs the spec's checks against it at `$RATCHET_ASSETS/<name>`.
+- The reviewer judges the recipe (pinned sources, builds only into `$OUT`) and the
+  content listing. On accept the content is hashed, made read-only, and pinned in
+  the run's manifest; on reject it is deleted.
+
+The store is shared by every run of the repository
+(`<git-common-dir>/ratchet/assets/`), keyed by recipe hash: an identical recipe
+is reused instantly. `CATALOG.md` lists everything built so far so workers can
+reuse a recipe verbatim. Pinned assets are re-verified before every `ratchet run`;
+a modified asset escalates. `ratchet assets rebuild` re-runs recipes for missing
+content and installs the result only if it hashes identically.
+
+```
+ratchet assets            # this run's assets + the shared catalog
+ratchet assets rebuild    # restore missing assets from their recipes
+```
+
+| What | Where | Gets there by |
+|---|---|---|
+| Deliverables | working directory | code milestone, committed as a notch |
+| Reusable tools and data | `$RATCHET_ASSETS/<name>` (read-only) | asset milestone with a reviewed recipe |
+| Knowledge | `STATE.md`, `DEAD_ENDS.md` | planner, ratchet |
+| Scratch | `/tmp` | wiped when the agent exits |
+
+**Change flags** guard the boundary: for each code milestone ratchet writes
+`flags.md` listing files changed outside the spec's `## Allowed paths`, binary
+files, files over `limits.max_file_bytes`, and `.gitignore` edits. Flags are not
+rejections (some binaries belong in the repo), but the reviewer must address
+each one.
+
 ## Guarantees ratchet enforces (not just asks for)
 
 - **Checks are run by ratchet**, not reported by agents. A reviewer `accept` with
@@ -127,6 +169,8 @@ limits:
   max_state_lines: 80
   check_timeout: 10m
   kill_grace: 2m
+  recipe_timeout: 30m       # building one asset
+  max_file_bytes: 1048576   # larger files in a code change are flagged
 
 # prompts_dir: ~/ratchet-prompts   # <role>.md overrides the built-in prompt
 # worktree_root: ~/worktrees

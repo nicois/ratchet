@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,6 +45,9 @@ Usage:
   ratchet stop [--now]      stop a running (e.g. detached) run gracefully
   ratchet resume [--note TEXT] [--phase PHASE]
   ratchet abort [--reason TEXT]
+  ratchet assets [list|rebuild]
+                            list the run's assets and the shared catalog, or
+                            rebuild missing ones from their recipes
   ratchet config            print the effective configuration
   ratchet sandbox [--role ROLE] [--print] -- CMD...
                             run CMD in a role's sandbox for the current run
@@ -92,6 +96,8 @@ func main() {
 		code, err = cmdConfig(args)
 	case "sandbox":
 		code, err = cmdSandbox(args)
+	case "assets":
+		code, err = cmdAssets(args)
 	case "version", "--version":
 		fmt.Println("ratchet", version)
 	case "help", "-h", "--help":
@@ -501,6 +507,54 @@ func cmdSandbox(args []string) (int, error) {
 		return exitError, err
 	}
 	return exitOK, nil
+}
+
+func cmdAssets(args []string) (int, error) {
+	var c common
+	fs := newFlags("assets", &c)
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	action := "list"
+	if fs.NArg() > 0 {
+		action = fs.Arg(0)
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	switch action {
+	case "list":
+		fmt.Print(readOr(r.P.AssetsDoc(), "# Assets available to this run\n\n(none yet)\n"))
+		fmt.Println()
+		fmt.Print(readOr(filepath.Join(r.P.AssetsRoot(), "CATALOG.md"), "# Asset catalog\n\n(empty)\n"))
+		return exitOK, nil
+	case "rebuild":
+		unlock, err := engine.Lock(r.P)
+		if err != nil {
+			return exitError, err
+		}
+		defer unlock()
+		ctx, _, stop := signalContexts()
+		defer stop()
+		report, err := r.RebuildAssets(ctx)
+		for _, line := range report {
+			fmt.Println(line)
+		}
+		if err != nil {
+			return exitNeedHuman, err
+		}
+		return exitOK, nil
+	}
+	return exitError, fmt.Errorf("unknown assets action %q (list, rebuild)", action)
+}
+
+func readOr(p, fallback string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return fallback
+	}
+	return string(b)
 }
 
 func cmdConfig(args []string) (int, error) {

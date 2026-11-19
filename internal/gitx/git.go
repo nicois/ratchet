@@ -150,3 +150,39 @@ func Diff(dir, base string) (string, error) {
 func Log(dir, base, head string) (string, error) {
 	return Git(dir, "log", "--oneline", "--no-decorate", base+".."+head)
 }
+
+// Change is one file changed between two commits.
+type Change struct {
+	Status string // A, M, D, T
+	Path   string
+	Binary bool
+}
+
+// Changes lists files changed from base to head (renames shown as delete+add).
+func Changes(dir, base, head string) ([]Change, error) {
+	ns, err := Git(dir, "diff", "--no-renames", "--name-status", "-z", base, head)
+	if err != nil {
+		return nil, err
+	}
+	num, err := Git(dir, "diff", "--no-renames", "--numstat", "-z", base, head)
+	if err != nil {
+		return nil, err
+	}
+	binary := map[string]bool{}
+	for _, rec := range strings.Split(num, "\x00") {
+		f := strings.SplitN(rec, "\t", 3)
+		if len(f) == 3 && f[0] == "-" && f[1] == "-" {
+			binary[f[2]] = true
+		}
+	}
+	var out []Change
+	parts := strings.Split(ns, "\x00")
+	for i := 0; i+1 < len(parts); i += 2 {
+		st, p := parts[i], parts[i+1]
+		if st == "" {
+			continue
+		}
+		out = append(out, Change{Status: st[:1], Path: p, Binary: binary[p]})
+	}
+	return out, nil
+}

@@ -61,3 +61,30 @@ func TestGitProblems(t *testing.T) {
 		t.Fatalf("false positives: %v", errs)
 	}
 }
+
+func TestMilestoneKinds(t *testing.T) {
+	m, err := ParseMilestone(goodSpec)
+	if err != nil || m.Kind != KindCode || m.Asset != "" {
+		t.Fatalf("default kind: %+v %v", m, err)
+	}
+	asset := goodSpec + "\n## Kind\nasset: xtensa-objdump\n"
+	m, err = ParseMilestone(asset)
+	if err != nil || m.Kind != KindAsset || m.Asset != "xtensa-objdump" {
+		t.Fatalf("asset kind: %+v %v", m, err)
+	}
+	for _, bad := range []string{"asset: Bad Name", "library", "asset:"} {
+		if _, err := ParseMilestone(goodSpec + "\n## Kind\n" + bad + "\n"); err == nil {
+			t.Errorf("kind %q should be rejected", bad)
+		}
+	}
+}
+
+func TestAllowedPaths(t *testing.T) {
+	m, err := ParseMilestone(goodSpec + "\n## Allowed paths\n- `probes/**`\n- REPORT.md\n\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.AllowedPaths) != 2 || m.AllowedPaths[0] != "probes/**" || m.AllowedPaths[1] != "REPORT.md" {
+		t.Fatalf("%q", m.AllowedPaths)
+	}
+}

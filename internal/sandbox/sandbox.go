@@ -31,6 +31,12 @@ type Spec struct {
 	GitCommonDir    string // shared .git of the repository ("" outside git)
 	RunDir          string
 	OutDir          string // "" for none
+	// AssetsRoot is the shared asset store: always read-only (it may sit
+	// inside the working directory outside git).
+	AssetsRoot string
+	// Writable are extra writable directories, mounted last (e.g. the
+	// staging directory a recipe builds an asset into).
+	Writable []string
 }
 
 // Enabled reports whether cfg asks for sandboxing.
@@ -94,6 +100,12 @@ func Wrap(cfg config.Sandbox, s Spec, argv []string) ([]string, error) {
 	}
 	if s.RunDir != "" && within(s.RunDir, s.Workdir) {
 		a = append(a, "--ro-bind", s.RunDir, s.RunDir)
+	}
+	if s.AssetsRoot != "" && exists(s.AssetsRoot) {
+		a = append(a, "--ro-bind", s.AssetsRoot, s.AssetsRoot)
+	}
+	for _, p := range s.Writable {
+		a = append(a, "--bind", p, p)
 	}
 	if s.OutDir != "" {
 		a = append(a, "--bind", s.OutDir, s.OutDir)

@@ -299,6 +299,11 @@ func (r *Run) Loop(ctx, drain context.Context, maxIter int, deadline time.Time) 
 	}
 	plans := 0
 	r.logf("sandbox: %s", sandbox.Describe(r.Cfg.Sandbox))
+	if !r.S.Phase.Stops() {
+		if err := r.syncAssets(); err != nil {
+			return r.stopWith(r.escalate(err.Error()))
+		}
+	}
 	for {
 		if r.S.Phase == PhaseComplete {
 			return nil
@@ -322,6 +327,14 @@ func (r *Run) Loop(ctx, drain context.Context, maxIter int, deadline time.Time) 
 			return err
 		}
 	}
+}
+
+// stopWith converts an escalation into the Stopped the loop reports.
+func (r *Run) stopWith(err error) error {
+	if err != nil {
+		return err
+	}
+	return &Stopped{Phase: r.S.Phase, Reason: r.stopReason()}
 }
 
 func (r *Run) stopReason() string {
@@ -394,6 +407,8 @@ func (r *Run) rollbackInflight() {
 		_ = os.Remove(r.P.Handoff(n, a))
 	case PhaseReview:
 		_ = os.Remove(r.P.Review(n, a))
+	case PhaseCheck:
+		r.discardCandidate()
 	case PhasePlan:
 		_ = os.Remove(r.P.Done())
 	}
@@ -422,6 +437,10 @@ type promptData struct {
 	History                                                                          []string
 	Notice, Feedback                                                                 string
 	FilesystemNote                                                                   string
+	// Assets.
+	AssetsDir, AssetsList, CatalogFile string
+	AssetName                          string // set for an asset milestone
+	OutRecipe, OutPurpose, FlagsFile   string
 }
 
 // fsNote tells an agent the filesystem contract ratchet imposes under the
@@ -433,10 +452,14 @@ func (r *Run) fsNote(role string) string {
 	}
 	var b strings.Builder
 	b.WriteString("## Filesystem sandbox - read carefully\n")
-	b.WriteString("You run in a sandbox. /tmp is PRIVATE to this single process and is DELETED the moment you exit: nothing you put in /tmp survives to the acceptance checks or to any later step, and files left in /tmp (or anywhere outside the working directory) by earlier sessions are NOT present here. Keep every durable artifact - scripts, intermediate data, tools you build or download - inside the working directory. Your home directory and the rest of the filesystem are read-only.\n")
+	b.WriteString("You run in a sandbox. /tmp is PRIVATE to this single process and is DELETED the moment you exit: nothing you put in /tmp survives to the acceptance checks or to any later step, and files left in /tmp (or anywhere outside the working directory) by earlier sessions are NOT present here. Deliverables (code, reports, small scripts) live in the working directory. Reusable tools, downloads and large data become read-only ASSETS under $RATCHET_ASSETS, created only by planned asset milestones. Your home directory and the rest of the filesystem are read-only.\n")
 	switch role {
 	case config.RoleWorker:
-		b.WriteString("Writable: the working directory and your output directory only.\n")
+		if r.isAssetMilestone() {
+			b.WriteString("Writable: your output directory only (this is an asset milestone; the working directory is read-only).\n")
+		} else {
+			b.WriteString("Writable: the working directory and your output directory only.\n")
+		}
 	case config.RoleAssessor, config.RolePlanner:
 		b.WriteString("Writable: your output directory only; the working directory is read-only to you. The acceptance checks you write will run later in a fresh private /tmp against the working directory, so a check must depend only on files in the working directory - never on anything in /tmp, the home directory, or a tool at a /tmp path.\n")
 	case config.RoleReviewer:
@@ -458,6 +481,13 @@ func (r *Run) baseData() promptData {
 		WorkerMinutes:   int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes()),
 		ContinueAllowed: r.S.Continuations < r.Cfg.Limits.MaxContinuations,
 		Notice:          r.S.Notice,
+		AssetsDir:       r.P.AssetsView(),
+		AssetsList:      r.assetsList(),
+		CatalogFile:     r.store().CatalogPath(),
+		FlagsFile:       r.P.Flags(n, a),
+	}
+	if r.isAssetMilestone() {
+		d.AssetName = r.S.MilestoneAsset
 	}
 	if r.S.PrevAttempt > 0 {
 		d.PrevHandoffFile = r.P.Handoff(n, r.S.PrevAttempt)
@@ -504,21 +534,26 @@ func (r *Run) prepareOut(role string, d *promptData, seed map[string]string) (st
 	d.OutGoal, d.OutResources, d.OutState = filepath.Join(dir, outGoal), filepath.Join(dir, outResources), filepath.Join(dir, outState)
 	d.OutSpec, d.OutDone = filepath.Join(dir, outSpec), filepath.Join(dir, outDone)
 	d.OutHandoff, d.OutReview = filepath.Join(dir, outHandoff), filepath.Join(dir, outReview)
+	d.OutRecipe, d.OutPurpose = filepath.Join(dir, outRecipe), filepath.Join(dir, outPurpose)
 	return dir, nil
 }
 
-// sandboxSpec is the confinement profile for a role ("" = checks).
-func (r *Run) sandboxSpec(role, outDir string) sandbox.Spec {
+// sandboxSpec is the confinement profile for a role ("" = checks, "recipe" =
+// an asset recipe). Only a code-milestone worker and checks may write the
+// worktree; writable lists extra writable directories.
+func (r *Run) sandboxSpec(role, outDir string, writable ...string) sandbox.Spec {
 	common := ""
 	if r.S.Git {
 		common = gitx.CommonDir(r.S.Workdir)
 	}
 	return sandbox.Spec{
 		Workdir:         r.S.Workdir,
-		WorkdirWritable: role == config.RoleWorker || role == "",
+		WorkdirWritable: (role == config.RoleWorker && !r.isAssetMilestone()) || role == "",
 		GitCommonDir:    common,
 		RunDir:          r.P.Dir,
 		OutDir:          outDir,
+		AssetsRoot:      r.P.AssetsRoot(),
+		Writable:        writable,
 	}
 }
 
@@ -548,6 +583,9 @@ func (r *Run) checkWrapper() func([]string) ([]string, error) {
 	return sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec("", ""))
 }
 
+// checkEnv is the environment for checks and goal checks.
+func (r *Run) checkEnv() []string { return r.assetEnv() }
+
 // invoke renders the role prompt and runs the harness once. d.OutDir must be
 // prepared (see prepareOut).
 func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData) (*harness.Result, error) {
@@ -573,6 +611,7 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	td := harness.TemplateData{
 		Role: role, Workdir: r.S.Workdir, RunDir: r.P.Dir, PromptFile: promptPath,
 		OutDir: d.OutDir, OutputFile: filepath.Join(d.OutDir, primaryOutput[role]),
+		AssetsDir:      r.P.AssetsView(),
 		MaxTimeSeconds: int(rc.MaxTime.Seconds()),
 		Milestone:      r.S.Milestone, Attempt: r.S.Attempt,
 	}
@@ -660,7 +699,7 @@ func (r *Run) guardReadOnly(role string) {
 		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
 		r.ledger("violation", role+" modified GOAL.md; restored")
 	}
-	if role == config.RoleWorker || !r.S.Git {
+	if (role == config.RoleWorker && !r.isAssetMilestone()) || !r.S.Git {
 		return
 	}
 	if dirty, _ := gitx.Dirty(r.S.Workdir); dirty {
@@ -709,7 +748,7 @@ func (r *Run) history(n int) []string {
 	var out []string
 	for _, e := range es {
 		switch e.Event {
-		case "accepted", "rejected", "continued", "abandoned", "done-refuted", "violation", "resumed":
+		case "accepted", "rejected", "continued", "abandoned", "done-refuted", "violation", "resumed", "needs":
 		default:
 			continue
 		}
@@ -728,6 +767,8 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		r.S.MilestoneTitle = ""
 	}
 	r.S.Attempt, r.S.PrevAttempt, r.S.Rejections, r.S.Continuations = 0, 0, 0, 0
+	r.discardCandidate()
+	r.S.MilestoneKind, r.S.MilestoneAsset = "", ""
 	_ = os.Remove(r.P.Done())
 	_ = os.Remove(r.P.Spec(r.S.Milestone))
 	d := r.baseData()
@@ -748,6 +789,13 @@ func (r *Run) stepPlan(ctx context.Context) error {
 			m, err := spec.ParseMilestone(readFile(p))
 			if err != nil {
 				errs = append(errs, p+": "+err.Error())
+			}
+			if m != nil && m.Kind == spec.KindAsset {
+				if man, merr := r.manifest(); merr == nil {
+					if _, exists := man.Get(m.Asset); exists {
+						errs = append(errs, fmt.Sprintf("asset %q already exists in this run and assets are immutable; choose a new name (e.g. %s-v2)", m.Asset, m.Asset))
+					}
+				}
 			}
 			parsed = m
 		}
@@ -773,16 +821,21 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		return r.verifyDone(ctx)
 	}
 	r.S.MilestoneTitle = parsed.Title
+	r.S.MilestoneKind, r.S.MilestoneAsset = parsed.Kind, parsed.Asset
 	r.S.Attempt = 1
 	r.S.Phase = PhaseWork
-	r.ledger("planned", strings.Join(parsed.Checks, " && "))
+	kind := parsed.Kind
+	if parsed.Kind == spec.KindAsset {
+		kind += ":" + parsed.Asset
+	}
+	r.ledger("planned", "["+kind+"] "+strings.Join(parsed.Checks, " && "))
 	return r.save()
 }
 
 // verifyDone runs the goal's own checks when the planner claims completion.
 func (r *Run) verifyDone(ctx context.Context) error {
 	cmds := spec.ChecksBlock(readFile(r.P.Goal()))
-	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper())
+	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper(), r.checkEnv()...)
 	r.echoChecks("goal check", rs)
 	_ = os.WriteFile(r.P.GoalChecks(), []byte(FormatChecks("Goal checks", rs, pass)), 0o644)
 	if r.S.Git {
@@ -813,7 +866,11 @@ func (r *Run) stepWork(ctx context.Context) error {
 	}
 	d := r.baseData()
 	d.FilesystemNote = r.fsNote(config.RoleWorker)
-	out, err := r.prepareOut(config.RoleWorker, &d, nil)
+	var seed map[string]string
+	if r.isAssetMilestone() && r.S.PrevAttempt > 0 {
+		seed = map[string]string{outRecipe: r.P.Recipe(n, r.S.PrevAttempt), outPurpose: r.P.Purpose(n, r.S.PrevAttempt)}
+	}
+	out, err := r.prepareOut(config.RoleWorker, &d, seed)
 	if err != nil {
 		return err
 	}
@@ -825,13 +882,16 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return ctx.Err()
 	}
 	r.guardReadOnly(config.RoleWorker)
-	if err := collect(out, map[string]string{outHandoff: r.P.Handoff(n, a)}); err != nil {
+	if err := collect(out, map[string]string{outHandoff: r.P.Handoff(n, a), outRecipe: r.P.Recipe(n, a), outPurpose: r.P.Purpose(n, a)}); err != nil {
 		return err
+	}
+	if needs := spec.Section(readFile(r.P.Handoff(n, a)), "needs"); needs != "" && !strings.EqualFold(oneLine(needs), "none") {
+		r.ledger("needs", oneLine(needs))
 	}
 	if !nonEmpty(r.P.Handoff(n, a)) {
 		_ = os.WriteFile(r.P.Handoff(n, a), []byte(fmt.Sprintf("(ratchet) The worker wrote no handoff. Exit code %d, timed out: %v.\n", res.ExitCode, res.TimedOut)), 0o644)
 	}
-	if r.S.Git {
+	if r.S.Git && !r.isAssetMilestone() {
 		if _, err := gitx.CommitAll(r.S.Workdir, fmt.Sprintf("ratchet: m%03d attempt %d (candidate)", n, a)); err != nil {
 			return err
 		}
@@ -847,16 +907,41 @@ func (r *Run) stepCheck(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("spec became invalid: %w", err)
 	}
-	rs, pass := RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper())
-	r.echoChecks("check", rs)
+	buildReport, built := "", true
+	if r.isAssetMilestone() {
+		if buildReport, built, err = r.buildAsset(ctx); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	var rs []CheckResult
+	pass := false
+	if built {
+		rs, pass = RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper(), r.checkEnv()...)
+		r.echoChecks("check", rs)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := os.WriteFile(r.P.Checks(n, a), []byte(FormatChecks("Milestone checks", rs, pass)), 0o644); err != nil {
+	report := FormatChecks("Milestone checks", rs, pass)
+	if buildReport != "" {
+		report += "\n" + buildReport
+	}
+	if err := os.WriteFile(r.P.Checks(n, a), []byte(report), 0o644); err != nil {
 		return err
 	}
+	flagsText, nflags := formatFlags(nil), 0
 	diff := "(not a git run: no diff is available; inspect the files in the working directory)\n"
-	if r.S.Git {
+	if r.isAssetMilestone() {
+		if r.S.Git {
+			if err := gitx.ResetHard(r.S.Workdir, "HEAD"); err != nil {
+				return err
+			}
+		}
+		diff = r.assetReport()
+	} else if r.S.Git {
 		// Checks must leave no trace in what gets committed.
 		if err := gitx.ResetHard(r.S.Workdir, "HEAD"); err != nil {
 			return err
@@ -867,13 +952,26 @@ func (r *Run) stepCheck(ctx context.Context) error {
 		if strings.TrimSpace(diff) == "" {
 			diff = "(empty: the worker changed nothing)\n"
 		}
+		fs, err := changeFlags(r.S.Workdir, r.S.Notch, m.AllowedPaths, r.Cfg.Limits.MaxFileBytes)
+		if err != nil {
+			return err
+		}
+		flagsText, nflags = formatFlags(fs), len(fs)
+		if r.Verbose != nil {
+			for _, f := range fs {
+				fmt.Fprintf(r.Verbose, "[flag] %s: %s\n", f.Path, f.Reason)
+			}
+		}
 	}
 	if err := os.WriteFile(r.P.Diff(n, a), []byte(diff), 0o644); err != nil {
 		return err
 	}
+	if err := os.WriteFile(r.P.Flags(n, a), []byte(flagsText), 0o644); err != nil {
+		return err
+	}
 	r.S.ChecksPassed = pass
 	r.S.Phase = PhaseReview
-	r.ledger("checked", fmt.Sprintf("pass=%v %s", pass, failedSummary(rs)))
+	r.ledger("checked", fmt.Sprintf("pass=%v flags=%d %s", pass, nflags, failedSummary(rs)))
 	return r.save()
 }
 
@@ -914,6 +1012,7 @@ func (r *Run) stepReview(ctx context.Context) error {
 	case spec.Accept:
 		return r.accept(rev)
 	case spec.Continue:
+		r.discardCandidate()
 		r.S.Continuations++
 		r.S.PrevAttempt = a
 		r.S.Attempt++
@@ -927,6 +1026,17 @@ func (r *Run) stepReview(ctx context.Context) error {
 
 func (r *Run) accept(rev *spec.Review) error {
 	n := r.S.Milestone
+	if r.isAssetMilestone() {
+		detail, err := r.acceptAsset()
+		if err != nil {
+			return err
+		}
+		r.S.Accepted++
+		r.S.ConsecutiveAbandoned = 0
+		r.S.Phase = PhasePlan
+		r.ledger("accepted", detail+": "+rev.Reason)
+		return r.save()
+	}
 	if r.S.Git {
 		msg := fmt.Sprintf("ratchet(m%03d): %s\n\n%s\n\nRatchet-Run: %s", n, r.S.MilestoneTitle, rev.Reason, r.S.ID)
 		sha, err := gitx.Squash(r.S.Workdir, r.S.Notch, msg)
@@ -945,7 +1055,8 @@ func (r *Run) accept(rev *spec.Review) error {
 
 func (r *Run) reject(rev *spec.Review) error {
 	n, a := r.S.Milestone, r.S.Attempt
-	if r.S.Git {
+	r.discardCandidate()
+	if r.S.Git && !r.isAssetMilestone() {
 		head, err := gitx.Head(r.S.Workdir)
 		if err != nil {
 			return err
@@ -961,7 +1072,7 @@ func (r *Run) reject(rev *spec.Review) error {
 		f.Close()
 	}
 	detail := rev.Reason
-	if !r.S.Git {
+	if !r.S.Git && !r.isAssetMilestone() {
 		detail += " (not a git run: changes were NOT rolled back)"
 	}
 	r.ledger("rejected", detail)

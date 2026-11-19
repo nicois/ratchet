@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -26,11 +27,13 @@ const maxCheckOutput = 3000
 //
 // wrap, if non-nil, transforms each argv (e.g. into a sandbox): checks run
 // code the worker wrote, so they get the worker's confinement.
-func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Duration, wrap func([]string) ([]string, error)) ([]CheckResult, bool) {
+//
+// env adds variables (KEY=VALUE) to the inherited environment.
+func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Duration, wrap func([]string) ([]string, error), env ...string) ([]CheckResult, bool) {
 	all := true
 	var out []CheckResult
 	for _, c := range cmds {
-		r := runCheck(ctx, dir, c, timeout, wrap)
+		r := runCheck(ctx, dir, c, timeout, wrap, env)
 		if r.ExitCode != 0 {
 			all = false
 		}
@@ -39,7 +42,7 @@ func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Dura
 	return out, all && len(cmds) > 0
 }
 
-func runCheck(ctx context.Context, dir, command string, timeout time.Duration, wrap func([]string) ([]string, error)) CheckResult {
+func runCheck(ctx context.Context, dir, command string, timeout time.Duration, wrap func([]string) ([]string, error), env []string) CheckResult {
 	argv := []string{"bash", "-c", command}
 	if wrap != nil {
 		w, err := wrap(argv)
@@ -52,6 +55,9 @@ func runCheck(ctx context.Context, dir, command string, timeout time.Duration, w
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

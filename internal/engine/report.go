@@ -23,6 +23,7 @@ type Status struct {
 	Accepted         int      `json:"accepted"`
 	Notches          []string `json:"notches,omitempty"`
 	EscalationReason string   `json:"escalation_reason,omitempty"`
+	Assets           []string `json:"assets,omitempty"`
 	Next             string   `json:"next"`
 	ReviewCommands   []string `json:"review_commands,omitempty"`
 	Files            Files    `json:"files"`
@@ -33,6 +34,7 @@ type Files struct {
 	State     string `json:"state"`
 	DeadEnds  string `json:"dead_ends"`
 	Resources string `json:"resources"`
+	Assets    string `json:"assets"`
 	Ledger    string `json:"ledger"`
 	Logs      string `json:"logs"`
 }
@@ -46,7 +48,13 @@ func (r *Run) Status() Status {
 		Files: Files{
 			Goal: r.P.Goal(), State: r.P.StateDoc(), DeadEnds: r.P.DeadEnds(),
 			Resources: r.P.Resources(), Ledger: r.P.Ledger(), Logs: r.P.Logs(),
+			Assets: r.P.AssetsDoc(),
 		},
+	}
+	if m, err := r.manifest(); err == nil {
+		for _, e := range m.Assets {
+			s.Assets = append(s.Assets, fmt.Sprintf("%s (%.12s) %s", e.Name, e.ContentHash, e.Dir))
+		}
 	}
 	if r.S.Git && r.S.Notch != r.S.BaseCommit {
 		if log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Notch); err == nil && log != "" {
@@ -96,6 +104,12 @@ func (s Status) Text() string {
 	fmt.Fprintf(&b, "  run dir:    %s\n", s.RunDir)
 	if s.EscalationReason != "" {
 		fmt.Fprintf(&b, "  escalated:  %s\n", s.EscalationReason)
+	}
+	if len(s.Assets) > 0 {
+		b.WriteString("  assets:\n")
+		for _, a := range s.Assets {
+			fmt.Fprintf(&b, "    %s\n", a)
+		}
 	}
 	if len(s.Notches) > 0 {
 		b.WriteString("  notches:\n")

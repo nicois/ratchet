@@ -37,6 +37,66 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
+  if [ "$mode" = asset ] || [ "$mode" = assetsb ]; then
+    printf '# State\n\n## Done so far\n- planning\n' > "$od/STATE.md"
+    if grep -qx hi "$wd/hello.txt" 2>/dev/null; then
+      echo "hello.txt written with the greeter asset" > "$od/DONE.md"; exit 0
+    fi
+    if [ ! -e "$RATCHET_ASSETS/greeter" ]; then
+      cat > "$out" <<'S'
+# Build the greeter tool
+
+## Kind
+asset: greeter
+
+## Objective
+A greeter tool is available as an asset.
+
+## Deliverable
+$RATCHET_ASSETS/greeter/bin/greet
+
+## Steps
+1. Write a recipe.
+
+## Out of scope
+- the working directory
+
+## Checks
+```checks
+test -x "$RATCHET_ASSETS/greeter/bin/greet"
+"$RATCHET_ASSETS/greeter/bin/greet" | grep -qx hi
+```
+S
+    else
+      cat > "$out" <<'S'
+# Write hello.txt with the greeter
+
+## Kind
+code
+
+## Objective
+hello.txt contains the greeter's output.
+
+## Deliverable
+hello.txt
+
+## Steps
+1. Run the greeter.
+
+## Out of scope
+- everything else
+
+## Allowed paths
+- hello.txt
+
+## Checks
+```checks
+grep -qx hi hello.txt
+```
+S
+    fi
+    exit 0
+  fi
   printf '# State\n\n## Done so far\n- planning\n' > "$od/STATE.md"
   if [ "$mode" = tamper ]; then
     # Attempts outside this role's permissions; under a sandbox they fail.
@@ -71,6 +131,26 @@ grep -qx hi hello.txt
 S
   ;;
 worker)
+  if [ "$mode" = asset ] || [ "$mode" = assetsb ]; then
+    if grep -q 'This is an ASSET milestone' "$RATCHET_PROMPT_FILE"; then
+      if [ "$mode" = assetsb ]; then
+        echo x > "$wd/evil" 2>/dev/null && echo "WROTE worktree" || echo "blocked: worktree"
+      fi
+      cat > "$od/recipe.sh" <<'R'
+mkdir -p "$OUT/bin"
+printf '#!/bin/sh\necho hi\n' > "$OUT/bin/greet"
+chmod +x "$OUT/bin/greet"
+touch ./evil-from-recipe 2>/dev/null && echo "recipe WROTE worktree" || echo "recipe blocked: worktree"
+R
+      echo "greeting tool used to write hello.txt" > "$od/PURPOSE"
+      printf '## Done\n- recipe\n## Needs\nnone\n' > "$out"
+      exit 0
+    fi
+    "$RATCHET_ASSETS/greeter/bin/greet" > "$wd/hello.txt"
+    head -c 2000000 /dev/zero > "$wd/blob.bin"
+    printf '## Done\n- hello.txt\n## Needs\n- a cached copy of the vendor SDK (500 MB download)\n' > "$out"
+    exit 0
+  fi
   if [ "$mode" = tamper ]; then
     echo junk >> "$wd/.git" 2>/dev/null || echo "blocked: .git marker"
     git -C "$wd" commit -qm sneaky --allow-empty 2>/dev/null || echo "blocked: git commit"

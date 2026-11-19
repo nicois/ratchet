@@ -28,6 +28,7 @@ type TemplateData struct {
 	PromptFile     string // rendered prompt for this invocation
 	OutDir         string // the only run-state directory this role may write
 	OutputFile     string // the primary file this role must write (inside OutDir)
+	AssetsDir      string // read-only view of this run's assets (RATCHET_ASSETS)
 	MaxTimeSeconds int
 	Milestone      int
 	Attempt        int
@@ -41,6 +42,7 @@ func (d TemplateData) env() []string {
 		"RATCHET_PROMPT_FILE=" + d.PromptFile,
 		"RATCHET_OUT_DIR=" + d.OutDir,
 		"RATCHET_OUTPUT_FILE=" + d.OutputFile,
+		"RATCHET_ASSETS=" + d.AssetsDir,
 		"RATCHET_MAX_TIME_SECONDS=" + strconv.Itoa(d.MaxTimeSeconds),
 		"RATCHET_MILESTONE=" + strconv.Itoa(d.Milestone),
 		"RATCHET_ATTEMPT=" + strconv.Itoa(d.Attempt),

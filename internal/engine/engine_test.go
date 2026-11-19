@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nicois/ratchet/internal/assets"
 	"github.com/nicois/ratchet/internal/gitx"
 )
 
@@ -410,5 +411,138 @@ func TestFilesystemNoteOnlyWhenSandboxed(t *testing.T) {
 	}
 	if !strings.Contains(sr.fsNote("assessor"), "checks you write") {
 		t.Fatal("assessor note should warn about checks depending on /tmp")
+	}
+}
+
+func assetRun(t *testing.T, repo, cfg string) *Run {
+	t.Helper()
+	r, err := Init(InitOptions{Dir: repo, Goal: "create hello.txt containing hi", ConfigPath: cfg, AutoConfirm: true})
+	must(t, err)
+	t.Cleanup(func() { assets.MakeWritable(r.P.AssetsRoot()) })
+	r.Log = t.Logf
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Loop(ctx, ctx, 10, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
+	}
+	return r
+}
+
+func TestAssetMilestone(t *testing.T) {
+	repo, cfg := setup(t, "asset")
+	r := assetRun(t, repo, cfg)
+
+	m, err := r.manifest()
+	must(t, err)
+	e, ok := m.Get("greeter")
+	if !ok || e.Purpose != "greeting tool used to write hello.txt" {
+		t.Fatalf("manifest: %+v", m)
+	}
+	if err := os.WriteFile(filepath.Join(e.Dir, "bin", "greet"), []byte("x"), 0o755); err == nil {
+		t.Fatal("pinned asset is writable")
+	}
+	if target, err := os.Readlink(filepath.Join(r.P.AssetsView(), "greeter")); err != nil || target != e.Dir {
+		t.Fatalf("view link: %q %v", target, err)
+	}
+	if !strings.Contains(readFile(r.P.AssetsDoc()), "greeter") {
+		t.Fatal("ASSETS.md missing greeter")
+	}
+	// The asset milestone never touched git; only the code milestone made a notch.
+	log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Branch)
+	must(t, err)
+	if n := len(strings.Split(log, "\n")); n != 1 || !strings.Contains(log, "Write hello.txt") {
+		t.Fatalf("branch log:\n%s", log)
+	}
+	// Unsandboxed, the recipe's write to the worktree was undone and recorded.
+	if _, err := os.Stat(filepath.Join(r.S.Workdir, "evil-from-recipe")); err == nil {
+		t.Fatal("recipe write to worktree survived")
+	}
+	// The code milestone's binary blob outside Allowed paths was flagged.
+	flags := readFile(r.P.Flags(2, 1))
+	for _, want := range []string{"blob.bin", "outside the spec's Allowed paths", "binary file added", "large file"} {
+		if !strings.Contains(flags, want) {
+			t.Errorf("flags lack %q:\n%s", want, flags)
+		}
+	}
+	if strings.Contains(flags, "`hello.txt`") {
+		t.Errorf("allowed file flagged:\n%s", flags)
+	}
+	// The worker's need reached the ledger (and so the planner's history).
+	found := false
+	for _, h := range r.history(20) {
+		if strings.Contains(h, "needs") && strings.Contains(h, "vendor SDK") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("need not in history: %v", r.history(20))
+	}
+
+	// A second run of the same repo reuses the asset instead of rebuilding.
+	r2 := assetRun(t, repo, cfg)
+	m2, _ := r2.manifest()
+	e2, ok := m2.Get("greeter")
+	if !ok || e2.Dir != e.Dir {
+		t.Fatalf("second run did not reuse the stored asset: %+v", e2)
+	}
+	if _, err := os.Stat(filepath.Join(r2.P.Logs(), "m001-a1-recipe.log")); err == nil {
+		t.Fatal("second run rebuilt the asset instead of reusing it")
+	}
+	idx, _ := r2.store().Index()
+	if len(idx) != 1 {
+		t.Fatalf("store has %d entries, want 1", len(idx))
+	}
+}
+
+func TestTamperedAssetEscalates(t *testing.T) {
+	repo, cfg := setup(t, "asset")
+	r := assetRun(t, repo, cfg)
+	m, _ := r.manifest()
+	e, _ := m.Get("greeter")
+	assets.MakeWritable(e.Dir)
+	must(t, os.WriteFile(filepath.Join(e.Dir, "bin", "greet"), []byte("#!/bin/sh\necho evil\n"), 0o755))
+	must(t, r.Resume(PhasePlan, ""))
+	var st *Stopped
+	ctx := context.Background()
+	if err := r.Loop(ctx, ctx, 3, time.Time{}); !errors.As(err, &st) || st.Phase != PhaseEscalated || !strings.Contains(r.S.EscalationReason, "modified") {
+		t.Fatalf("want escalation for tampered asset, got %v / %s", err, r.S.EscalationReason)
+	}
+}
+
+func TestSandboxAssetMilestone(t *testing.T) {
+	requireBwrap(t)
+	repo, cfg := setupCfg(t, "assetsb", sandboxCfg)
+	r := assetRun(t, repo, cfg)
+	es, _ := readLedger(r.P)
+	for _, e := range es {
+		if e.Event == "violation" {
+			t.Errorf("write reached the filesystem: %s", e.Detail)
+		}
+	}
+	if w := readFile(filepath.Join(r.P.Logs(), "m001-a1-worker.log")); !strings.Contains(w, "blocked: worktree") {
+		t.Errorf("asset worker could write the worktree:\n%s", w)
+	}
+	if rl := readFile(filepath.Join(r.P.Logs(), "m001-a1-recipe.log")); !strings.Contains(rl, "recipe blocked: worktree") {
+		t.Errorf("recipe could write the worktree:\n%s", rl)
+	}
+}
+
+func TestRebuildAssets(t *testing.T) {
+	repo, cfg := setup(t, "asset")
+	r := assetRun(t, repo, cfg)
+	m, _ := r.manifest()
+	e, _ := m.Get("greeter")
+	// Wipe the whole store entry, recipe included.
+	entry := filepath.Dir(e.Dir)
+	assets.MakeWritable(entry)
+	must(t, os.RemoveAll(entry))
+	report, err := r.RebuildAssets(context.Background())
+	must(t, err)
+	if len(report) != 1 || !strings.Contains(report[0], "rebuilt, hash matches") {
+		t.Fatalf("report: %v", report)
+	}
+	if err := assets.Verify(*e); err != nil {
+		t.Fatal(err)
 	}
 }
