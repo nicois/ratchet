@@ -468,17 +468,6 @@ func TestAssetMilestone(t *testing.T) {
 	if strings.Contains(flags, "`hello.txt`") {
 		t.Errorf("allowed file flagged:\n%s", flags)
 	}
-	// The worker's need reached the ledger (and so the planner's history).
-	found := false
-	for _, h := range r.history(20) {
-		if strings.Contains(h, "needs") && strings.Contains(h, "vendor SDK") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("need not in history: %v", r.history(20))
-	}
-
 	// A second run of the same repo reuses the asset instead of rebuilding.
 	r2 := assetRun(t, repo, cfg)
 	m2, _ := r2.manifest()
@@ -544,5 +533,89 @@ func TestRebuildAssets(t *testing.T) {
 	}
 	if err := assets.Verify(*e); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func countEvents(t *testing.T, r *Run, event string) int {
+	es, _ := readLedger(r.P)
+	n := 0
+	for _, e := range es {
+		if e.Event == event {
+			n++
+		}
+	}
+	return n
+}
+
+func TestBlockedWorkerGetsPrerequisite(t *testing.T) {
+	repo, cfg := setup(t, "block")
+	r := assetRun(t, repo, cfg)
+	if n := countEvents(t, r, "blocked"); n != 1 {
+		t.Fatalf("blocked events = %d, want 1", n)
+	}
+	if n := countEvents(t, r, "rejected"); n != 0 {
+		t.Fatalf("a block was counted as a rejection (%d)", n)
+	}
+	if strings.Contains(readFile(r.P.DeadEnds()), "- m") {
+		t.Fatalf("a block was recorded as a dead end:\n%s", readFile(r.P.DeadEnds()))
+	}
+	// The planner after the block was told the need and given the paused spec.
+	p := readFile(r.P.PlannerPrompt(2))
+	for _, want := range []string{"PAUSED by its worker", "the greeter tool as an asset", r.P.Spec(1)} {
+		if !strings.Contains(p, want) {
+			t.Errorf("planner prompt lacks %q", want)
+		}
+	}
+	// m1 blocked, m2 built the asset, m3 did the work, m4 confirmed done.
+	if m, _ := r.manifest(); len(m.Assets) != 1 {
+		t.Fatalf("assets: %+v", m.Assets)
+	}
+	if _, err := gitx.Git(r.S.Workdir, "cat-file", "-e", "HEAD:hello.txt"); err != nil {
+		t.Fatal("hello.txt not committed")
+	}
+	if _, err := gitx.Git(r.S.Workdir, "cat-file", "-e", "HEAD:partial-before-block.txt"); err == nil {
+		t.Fatal("the blocked attempt's changes were committed")
+	}
+	if !nonEmpty(r.P.Blocked(1, 1)) {
+		t.Fatal("blocked report not kept")
+	}
+}
+
+func TestRepeatedBlocksEscalate(t *testing.T) {
+	repo, cfg := setup(t, "alwaysblock")
+	r, err := Init(InitOptions{Dir: repo, Goal: "x", ConfigPath: cfg, AutoConfirm: true})
+	must(t, err)
+	t.Cleanup(func() { assets.MakeWritable(r.P.AssetsRoot()) })
+	r.Log = t.Logf
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	var st *Stopped
+	if err := r.Loop(ctx, ctx, 20, time.Time{}); !errors.As(err, &st) || st.Phase != PhaseEscalated {
+		t.Fatalf("want escalation, got %v", err)
+	}
+	if !strings.Contains(r.S.EscalationReason, "blocked 3 times in a row") {
+		t.Fatalf("reason: %s", r.S.EscalationReason)
+	}
+	// The accepted asset milestone in between reset the count: 4 blocks total.
+	if n := countEvents(t, r, "blocked"); n != 4 {
+		t.Fatalf("blocked events = %d, want 4", n)
+	}
+}
+
+func TestPlannerEscalates(t *testing.T) {
+	r := newRun(t, "plannerescalate", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	var st *Stopped
+	if err := r.Loop(ctx, ctx, 5, time.Time{}); !errors.As(err, &st) || st.Phase != PhaseEscalated {
+		t.Fatalf("want escalation, got %v", err)
+	}
+	if !strings.Contains(r.S.EscalationReason, "Approval needed to download") {
+		t.Fatalf("reason: %s", r.S.EscalationReason)
+	}
+	// Resuming re-plans the same milestone number with the human's note.
+	must(t, r.Resume("", "approved"))
+	if r.S.Phase != PhasePlan || r.S.Milestone != 1 || !strings.Contains(r.S.Notice, "approved") {
+		t.Fatalf("resume: phase=%s m=%d notice=%q", r.S.Phase, r.S.Milestone, r.S.Notice)
 	}
 }

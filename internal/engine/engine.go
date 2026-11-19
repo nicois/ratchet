@@ -441,6 +441,7 @@ type promptData struct {
 	AssetsDir, AssetsList, CatalogFile string
 	AssetName                          string // set for an asset milestone
 	OutRecipe, OutPurpose, FlagsFile   string
+	OutBlocked, OutEscalate            string
 }
 
 // fsNote tells an agent the filesystem contract ratchet imposes under the
@@ -505,6 +506,8 @@ const (
 	outDone      = "DONE.md"
 	outHandoff   = "HANDOFF.md"
 	outReview    = "review.md"
+	outBlocked   = "BLOCKED.md"
+	outEscalate  = "ESCALATE.md"
 )
 
 // primaryOutput is the file a role must produce (exported to the harness).
@@ -535,6 +538,7 @@ func (r *Run) prepareOut(role string, d *promptData, seed map[string]string) (st
 	d.OutSpec, d.OutDone = filepath.Join(dir, outSpec), filepath.Join(dir, outDone)
 	d.OutHandoff, d.OutReview = filepath.Join(dir, outHandoff), filepath.Join(dir, outReview)
 	d.OutRecipe, d.OutPurpose = filepath.Join(dir, outRecipe), filepath.Join(dir, outPurpose)
+	d.OutBlocked, d.OutEscalate = filepath.Join(dir, outBlocked), filepath.Join(dir, outEscalate)
 	return dir, nil
 }
 
@@ -748,7 +752,7 @@ func (r *Run) history(n int) []string {
 	var out []string
 	for _, e := range es {
 		switch e.Event {
-		case "accepted", "rejected", "continued", "abandoned", "done-refuted", "violation", "resumed", "needs":
+		case "accepted", "rejected", "continued", "abandoned", "done-refuted", "violation", "resumed", "blocked", "escalated":
 		default:
 			continue
 		}
@@ -782,7 +786,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		if err := spec.ValidateState(readFile(filepath.Join(out, outState)), r.Cfg.Limits.MaxStateLines); err != nil {
 			errs = append(errs, err.Error())
 		}
-		if nonEmpty(filepath.Join(out, outDone)) {
+		if nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate)) {
 			parsed = nil
 		} else {
 			p := filepath.Join(out, outSpec)
@@ -808,6 +812,14 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		return err
 	}
 	dst := map[string]string{outState: r.P.StateDoc()}
+	escalation := readFile(filepath.Join(out, outEscalate))
+	if strings.TrimSpace(escalation) != "" {
+		if err := collect(out, map[string]string{outState: r.P.StateDoc(), outEscalate: r.P.PlanEscalation(r.S.Milestone)}); err != nil {
+			return err
+		}
+		r.S.Notice = ""
+		return r.escalate(fmt.Sprintf("the planner needs a human: %s (full text: %s). Act on it, then `ratchet resume --note \"...\"`", truncate(oneLine(escalation), 400), r.P.PlanEscalation(r.S.Milestone)))
+	}
 	if parsed == nil {
 		dst[outDone] = r.P.Done()
 	} else {
@@ -882,11 +894,11 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return ctx.Err()
 	}
 	r.guardReadOnly(config.RoleWorker)
+	if nonEmpty(filepath.Join(out, outBlocked)) {
+		return r.block(out)
+	}
 	if err := collect(out, map[string]string{outHandoff: r.P.Handoff(n, a), outRecipe: r.P.Recipe(n, a), outPurpose: r.P.Purpose(n, a)}); err != nil {
 		return err
-	}
-	if needs := spec.Section(readFile(r.P.Handoff(n, a)), "needs"); needs != "" && !strings.EqualFold(oneLine(needs), "none") {
-		r.ledger("needs", oneLine(needs))
 	}
 	if !nonEmpty(r.P.Handoff(n, a)) {
 		_ = os.WriteFile(r.P.Handoff(n, a), []byte(fmt.Sprintf("(ratchet) The worker wrote no handoff. Exit code %d, timed out: %v.\n", res.ExitCode, res.TimedOut)), 0o644)
@@ -1032,7 +1044,7 @@ func (r *Run) accept(rev *spec.Review) error {
 			return err
 		}
 		r.S.Accepted++
-		r.S.ConsecutiveAbandoned = 0
+		r.S.ConsecutiveAbandoned, r.S.ConsecutiveBlocked = 0, 0
 		r.S.Phase = PhasePlan
 		r.ledger("accepted", detail+": "+rev.Reason)
 		return r.save()
@@ -1047,9 +1059,41 @@ func (r *Run) accept(rev *spec.Review) error {
 		_ = gitx.UpdateRef(r.S.Workdir, fmt.Sprintf("refs/ratchet/%s/notch/%03d", r.S.ID, n), sha)
 	}
 	r.S.Accepted++
-	r.S.ConsecutiveAbandoned = 0
+	r.S.ConsecutiveAbandoned, r.S.ConsecutiveBlocked = 0, 0
 	r.S.Phase = PhasePlan
 	r.ledger("accepted", rev.Reason)
+	return r.save()
+}
+
+// block handles a worker that stopped because it needs something outside
+// its milestone. This is a legitimate outcome, not a failure: the attempt's
+// changes are discarded, but no dead end or rejection is recorded, and the
+// next planner is told to meet the need first and then re-plan the work.
+func (r *Run) block(out string) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	if err := collect(out, map[string]string{outBlocked: r.P.Blocked(n, a), outHandoff: r.P.Handoff(n, a)}); err != nil {
+		return err
+	}
+	if r.S.Git && !r.isAssetMilestone() {
+		if err := gitx.ResetHard(r.S.Workdir, r.S.Notch); err != nil {
+			return err
+		}
+	}
+	r.discardCandidate()
+	report := readFile(r.P.Blocked(n, a))
+	need := spec.Section(report, "need")
+	if need == "" {
+		need = report
+	}
+	need = truncate(oneLine(need), 400)
+	r.ledger("blocked", need)
+	r.S.ConsecutiveBlocked++
+	r.S.Rejections, r.S.Continuations, r.S.PrevAttempt = 0, 0, 0
+	r.S.Phase = PhasePlan
+	if r.S.ConsecutiveBlocked >= r.Cfg.Limits.MaxConsecutiveBlocked {
+		return r.escalate(fmt.Sprintf("workers were blocked %d times in a row without an accepted milestone; latest need: %s (see %s). Provide it or guide the planner with `ratchet resume --note \"...\"`", r.S.ConsecutiveBlocked, need, r.P.Blocked(n, a)))
+	}
+	r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was PAUSED by its worker, who needs: %s\nFull report: %s\nPaused spec, to reuse once the need is met: %s", n, r.S.MilestoneTitle, need, r.P.Blocked(n, a), r.P.Spec(n))
 	return r.save()
 }
 

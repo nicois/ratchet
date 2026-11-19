@@ -37,12 +37,18 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
-  if [ "$mode" = asset ] || [ "$mode" = assetsb ]; then
+  if [ "$mode" = plannerescalate ]; then
+    printf '# State\n\n## Done so far\n- nothing\n' > "$od/STATE.md"
+    printf 'Approval needed to download a 500 MB toolchain.\n' > "$od/ESCALATE.md"
+    exit 0
+  fi
+  case $mode in asset|assetsb|block|alwaysblock) assetlike=1 ;; *) assetlike= ;; esac
+  if [ -n "$assetlike" ]; then
     printf '# State\n\n## Done so far\n- planning\n' > "$od/STATE.md"
     if grep -qx hi "$wd/hello.txt" 2>/dev/null; then
       echo "hello.txt written with the greeter asset" > "$od/DONE.md"; exit 0
     fi
-    if [ ! -e "$RATCHET_ASSETS/greeter" ]; then
+    if [ ! -e "$RATCHET_ASSETS/greeter" ] && { [ "$mode" = asset ] || [ "$mode" = assetsb ] || grep -q 'PAUSED by its worker' "$RATCHET_PROMPT_FILE"; }; then
       cat > "$out" <<'S'
 # Build the greeter tool
 
@@ -131,7 +137,8 @@ grep -qx hi hello.txt
 S
   ;;
 worker)
-  if [ "$mode" = asset ] || [ "$mode" = assetsb ]; then
+  case $mode in asset|assetsb|block|alwaysblock) assetlike=1 ;; *) assetlike= ;; esac
+  if [ -n "$assetlike" ]; then
     if grep -q 'This is an ASSET milestone' "$RATCHET_PROMPT_FILE"; then
       if [ "$mode" = assetsb ]; then
         echo x > "$wd/evil" 2>/dev/null && echo "WROTE worktree" || echo "blocked: worktree"
@@ -146,9 +153,14 @@ R
       printf '## Done\n- recipe\n## Needs\nnone\n' > "$out"
       exit 0
     fi
+    if [ "$mode" = alwaysblock ] || [ ! -x "$RATCHET_ASSETS/greeter/bin/greet" ]; then
+      echo partial > "$wd/partial-before-block.txt"
+      printf '## Need\nthe greeter tool as an asset (greeter 1.0)\n## Why\nhello.txt must be produced by it\n## Found so far\nnothing\n' > "$od/BLOCKED.md"
+      exit 0
+    fi
     "$RATCHET_ASSETS/greeter/bin/greet" > "$wd/hello.txt"
-    head -c 2000000 /dev/zero > "$wd/blob.bin"
-    printf '## Done\n- hello.txt\n## Needs\n- a cached copy of the vendor SDK (500 MB download)\n' > "$out"
+    if [ "$mode" = asset ] || [ "$mode" = assetsb ]; then head -c 2000000 /dev/zero > "$wd/blob.bin"; fi
+    printf '## Done\n- hello.txt\n' > "$out"
     exit 0
   fi
   if [ "$mode" = tamper ]; then

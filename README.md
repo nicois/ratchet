@@ -59,6 +59,21 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |
 | `logs/` | ratchet | harness output per role invocation |
 
+## Blocked workers and planner escalation
+
+A worker that discovers it needs something outside its milestone - a tool or
+dataset that would have to be kept (an asset), an asset that does not work
+as-is, a prerequisite outside its `## Allowed paths`, or a human decision -
+does not work around it. It writes `BLOCKED.md` (need, why, what it found) and
+exits. This is a normal outcome, not a failure: the attempt's changes are
+discarded, no dead end or rejection is recorded, and the next planner is told
+the need and the paused spec. It meets the need first (usually an asset
+milestone), then re-plans the paused work.
+
+If only a human can meet a need (approval for a large download, credentials,
+installing software outside the sandbox), the planner writes `ESCALATE.md` and
+ratchet stops (exit 2) with that text; `ratchet resume --note "..."` continues.
+
 ## Assets: reusable tools and data, under the same contract
 
 Things a run needs repeatedly but that are not deliverables (a cross-disassembler,
@@ -67,9 +82,12 @@ steps under the sandbox) or be committed to the working directory. They become
 **assets**, and only through the normal milestone contract:
 
 - The planner plans an **asset milestone** (`## Kind` → `asset: <name>`), typically
-  because a worker listed it under `## Needs` in its handoff.
+  because a worker stopped as **blocked** on it (below).
 - The worker writes `recipe.sh` (builds into `$OUT`) and `PURPOSE`. It cannot write
-  the working directory during an asset milestone.
+  the working directory during an asset milestone. If the tool needs environment
+  variables, a writable config directory or flags to run (home is read-only,
+  `/tmp` is private), the recipe ships wrapper scripts in `$OUT/bin` that provide
+  them, so the requirement is part of the reviewed, immutable asset.
 - Ratchet runs the recipe itself, in a sandbox whose only writable path is `$OUT`,
   then runs the spec's checks against it at `$RATCHET_ASSETS/<name>`.
 - The reviewer judges the recipe (pinned sources, builds only into `$OUT`) and the
@@ -115,7 +133,8 @@ each one.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates.
 - **Bounded loops**: `max_rejections` per milestone, then it is abandoned and
-  re-planned; `max_consecutive_abandon` abandoned milestones escalate to a human.
+  re-planned; `max_consecutive_abandon` abandoned milestones escalate to a human;
+  `max_consecutive_blocked` blocked attempts without an acceptance escalate too.
 - **Timeboxes**: each role's `max_time` is passed to the harness and enforced by
   killing the process group after `kill_grace`.
 
@@ -166,6 +185,7 @@ limits:
   max_rejections: 2
   max_continuations: 1
   max_consecutive_abandon: 2
+  max_consecutive_blocked: 3  # blocked attempts with no acceptance before escalating
   max_state_lines: 80
   check_timeout: 10m
   kill_grace: 2m

@@ -16,7 +16,7 @@ You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of
 
 Be strict. Passing checks are necessary, not sufficient: look for hard-coded results, deleted tests, disabled checks, or unrelated edits.
 {{if .AssetName}}For an asset, judge the RECIPE: it must fetch from a reputable, specific source (pinned versions or checksums where possible), build only into $OUT, and produce what the Purpose claims. Reject recipes that download unpinned "latest" artifacts from unknown hosts or do things unrelated to the asset. The asset must work as-is for later steps (read-only home, private /tmp): any environment variables, config directories or flags it needs must be provided by wrapper scripts in its bin/, and the checks must exercise the tool through those wrappers.
-{{else}}Flags are not automatic rejections - some binaries and out-of-scope edits are legitimate - but each must be justified by the spec. Tools, downloads and large generated data committed to the working directory are NOT legitimate: they belong in an asset. A deliverable script that sets an environment variable or flag an asset needs is fine, provided the handoff also reports it under `## Needs`.
+{{else}}Flags are not automatic rejections - some binaries and out-of-scope edits are legitimate - but each must be justified by the spec. Tools, downloads and large generated data committed to the working directory are NOT legitimate: they belong in an asset. A deliverable that quietly works around a missing or broken tool should be rejected: the worker should have stopped and reported itself blocked.
 {{end}}
 
 ## Write {{.OutReview}} in exactly this shape

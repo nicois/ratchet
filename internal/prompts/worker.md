@@ -26,16 +26,32 @@ The previous worker ran out of time. Their notes: {{.PrevHandoffFile}}
 Reviewer's notes on what remains: {{.PrevReviewFile}}
 Their changes are already in the working directory. Finish the remainder only.
 {{end}}
+## If you are blocked: STOP and say why (this is a normal, expected outcome)
+If you discover that doing this milestone properly needs something OUTSIDE what the spec asks for, do not work around it and do not finish the rest first. Examples:
+- a tool, download or dataset that is not available and would have to be kept for later (it must become an asset, which a planner arranges);
+- an asset that does not work as-is (e.g. needs an environment variable or a writable config directory) - assets cannot be changed;
+- a prerequisite change outside the spec's "Allowed paths" or listed as "Out of scope";
+- a decision or resource only a human can provide (approval, credentials, installing software).
+Then write {{.OutBlocked}} and exit:
+```
+## Need
+<exactly what is needed: name, source URL, version/checksum if known, or the decision required>
+## Why
+<what in this milestone requires it>
+## Found so far
+<anything you learned that the next agent should not have to rediscover>
+```
+Your changes are discarded, nothing counts against you, and ratchet will arrange the prerequisite and give this work out again.
+
 ## Rules
 - Stay inside the spec. Anything listed under "Out of scope" is forbidden, and keep changes within its "Allowed paths".
-- Never put tools, downloads or large generated data in the working directory. If you need one again later, say so under `## Needs` in your handoff.
-- If an asset does not work as-is (e.g. it needs an environment variable or a writable config directory), you cannot change it: handle it in your own deliverable (set the variable in the probe script that calls it, so it is visible and reproducible) AND report it under `## Needs` so a corrected asset can be planned.
-- Outside the working directory, the only file you may write is {{.OutHandoff}}.
+- Never put tools, downloads or large generated data in the working directory, and never keep anything for later outside it. If you need to, you are blocked (see above).
+- Outside the working directory, the only files you may write are {{.OutHandoff}} and {{.OutBlocked}}.
 - Do not run git commit, git reset, git checkout or git stash. Ratchet manages git.
 - Run the commands in the spec's ```checks block yourself before finishing.
 - You have about {{.WorkerMinutes}} minutes. When roughly 80% of that has passed, stop working and write the handoff.
 
-## Before you stop, ALWAYS write {{.OutHandoff}}
+## Unless you are blocked, before you stop ALWAYS write {{.OutHandoff}}
 ```
 ## Done
 <what you changed, file by file>
@@ -45,7 +61,5 @@ Their changes are already in the working directory. Finish the remainder only.
 <what is left, or "nothing">
 ## Surprises
 <anything the next agent should know, or "none">
-## Needs
-<a tool, download or large dataset that later milestones will need again and that should become an asset (name it and say how to get it), or "none">
 ```
 Then stop.

@@ -81,6 +81,7 @@ type Limits struct {
 	KillGrace             Duration `yaml:"kill_grace"`              // added to role max_time before ratchet kills it
 	RecipeTimeout         Duration `yaml:"recipe_timeout"`          // building one asset from its recipe
 	MaxFileBytes          int64    `yaml:"max_file_bytes"`          // files above this in a code change are flagged
+	MaxConsecutiveBlocked int      `yaml:"max_consecutive_blocked"` // blocked attempts with no acceptance before escalating
 }
 
 // Sandbox modes.
@@ -158,6 +159,7 @@ func Default() *Config {
 			KillGrace:             Duration{2 * time.Minute},
 			RecipeTimeout:         Duration{30 * time.Minute},
 			MaxFileBytes:          1 << 20,
+			MaxConsecutiveBlocked: 3,
 		},
 	}
 }
@@ -271,6 +273,7 @@ func (c *Config) merge(b []byte) error {
 	setInt(&c.Limits.MaxContinuations, l.MaxContinuations)
 	setInt(&c.Limits.MaxConsecutiveAbandon, l.MaxConsecutiveAbandon)
 	setInt(&c.Limits.MaxStateLines, l.MaxStateLines)
+	setInt(&c.Limits.MaxConsecutiveBlocked, l.MaxConsecutiveBlocked)
 	if l.CheckTimeout.Duration != 0 {
 		c.Limits.CheckTimeout = l.CheckTimeout
 	}

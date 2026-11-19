@@ -69,6 +69,7 @@ type State struct {
 	Accepted            int    `json:"accepted"`
 
 	ConsecutiveAbandoned int    `json:"consecutive_abandoned"`
+	ConsecutiveBlocked   int    `json:"consecutive_blocked"`
 	AutoConfirm          bool   `json:"auto_confirm,omitempty"`
 	GoalHash             string `json:"goal_hash,omitempty"`
 	Notice               string `json:"notice,omitempty"` // message for the next planner
@@ -120,6 +121,10 @@ func (p Paths) Checks(n, a int) string  { return filepath.Join(p.AttemptDir(n, a
 func (p Paths) Diff(n, a int) string    { return filepath.Join(p.AttemptDir(n, a), "diff.patch") }
 func (p Paths) Review(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "review.md") }
 func (p Paths) Flags(n, a int) string   { return filepath.Join(p.AttemptDir(n, a), "flags.md") }
+func (p Paths) Blocked(n, a int) string { return filepath.Join(p.AttemptDir(n, a), "BLOCKED.md") }
+func (p Paths) PlanEscalation(n int) string {
+	return filepath.Join(p.MilestoneDir(n), "ESCALATE.md")
+}
 func (p Paths) Recipe(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "recipe.sh") }
 func (p Paths) Purpose(n, a int) string { return filepath.Join(p.AttemptDir(n, a), "PURPOSE") }
 
