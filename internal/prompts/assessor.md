@@ -37,4 +37,9 @@ Fix exactly these problems.
 {{end}}
 Ratchet commits accepted work itself. Never mention committing in the goal, and never use git commands (commit, status, add, push, ...) in checks: test the files and behaviour instead.
 
+Where things live (later agents must follow this, so the goal must not contradict it):
+- Deliverables (reports, source, small scripts) go in the working directory.
+- Tools, downloads and large generated data needed by more than one step must NOT go in the working directory or /tmp. Ratchet's planner turns them into read-only ASSETS (built by a reviewed recipe, available at $RATCHET_ASSETS/<name>). In the goal and resources, describe such a tool and where to get it (exact URL, version, checksum if known) and say it should become an asset; never instruct agents to download or install it into the working directory.
+- Checks may use an asset only as $RATCHET_ASSETS/<name>/..., never a /tmp or home path.
+
 Write only those two files; ratchet collects them from {{.OutDir}}. When both are written, stop.
