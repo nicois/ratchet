@@ -619,3 +619,15 @@ func TestPlannerEscalates(t *testing.T) {
 		t.Fatalf("resume: phase=%s m=%d notice=%q", r.S.Phase, r.S.Milestone, r.S.Notice)
 	}
 }
+
+func TestWorkerPromptHasDeadline(t *testing.T) {
+	r := newRun(t, "happy", true)
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Step(ctx)) // plan
+	must(t, r.Step(ctx)) // work
+	p := readFile(r.P.Prompt(1, 1, "worker"))
+	if !strings.Contains(p, "You will be STOPPED at ") || strings.Contains(p, "STOPPED at  (") {
+		t.Fatalf("worker prompt lacks a deadline:\n%s", p)
+	}
+}

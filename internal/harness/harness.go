@@ -76,8 +76,13 @@ func Render(tmpl []string, extra []string, d TemplateData) ([]string, error) {
 type Result struct {
 	Argv     []string
 	ExitCode int
+	// TimedOut means ratchet killed the agent at max_time + kill_grace.
 	TimedOut bool
-	Duration time.Duration
+	// OutOfTime means the agent ran for (almost) its whole max_time. A
+	// harness that enforces the budget itself (omp --max-time) exits
+	// cleanly at the limit, so a zero exit code does not mean it finished.
+	OutOfTime bool
+	Duration  time.Duration
 }
 
 // Run executes the role. stdout and stderr go to logPath. The process gets
@@ -145,7 +150,9 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 	default:
 		return res, fmt.Errorf("starting %s: %w", argv[0], runErr)
 	}
-	fmt.Fprintf(logf, "### exit=%d timed_out=%v duration=%s\n", res.ExitCode, res.TimedOut, res.Duration.Round(time.Second))
+	budget := time.Duration(d.MaxTimeSeconds) * time.Second
+	res.OutOfTime = res.TimedOut || (budget > 0 && res.Duration >= budget-budget/50)
+	fmt.Fprintf(logf, "### exit=%d timed_out=%v out_of_time=%v duration=%s\n", res.ExitCode, res.TimedOut, res.OutOfTime, res.Duration.Round(time.Second))
 	return res, nil
 }
 

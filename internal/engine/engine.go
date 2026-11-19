@@ -442,6 +442,7 @@ type promptData struct {
 	AssetName                          string // set for an asset milestone
 	OutRecipe, OutPurpose, FlagsFile   string
 	OutBlocked, OutEscalate            string
+	Deadline                           string // local clock time the worker is stopped
 }
 
 // fsNote tells an agent the filesystem contract ratchet imposes under the
@@ -878,6 +879,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 	}
 	d := r.baseData()
 	d.FilesystemNote = r.fsNote(config.RoleWorker)
+	d.Deadline = time.Now().Add(r.Cfg.Roles[config.RoleWorker].MaxTime.Duration).Format("15:04 MST")
 	var seed map[string]string
 	if r.isAssetMilestone() && r.S.PrevAttempt > 0 {
 		seed = map[string]string{outRecipe: r.P.Recipe(n, r.S.PrevAttempt), outPurpose: r.P.Purpose(n, r.S.PrevAttempt)}
@@ -901,7 +903,11 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return err
 	}
 	if !nonEmpty(r.P.Handoff(n, a)) {
-		_ = os.WriteFile(r.P.Handoff(n, a), []byte(fmt.Sprintf("(ratchet) The worker wrote no handoff. Exit code %d, timed out: %v.\n", res.ExitCode, res.TimedOut)), 0o644)
+		why := fmt.Sprintf("It exited with code %d.", res.ExitCode)
+		if res.OutOfTime {
+			why = fmt.Sprintf("It used its whole %s time budget and was stopped before writing one, so the work is probably unfinished: judge what is in the working directory (or its recipe) on its merits; `continue` may be appropriate.", res.Duration.Round(time.Minute))
+		}
+		_ = os.WriteFile(r.P.Handoff(n, a), []byte("(ratchet) The worker wrote no handoff. "+why+"\n"), 0o644)
 	}
 	if r.S.Git && !r.isAssetMilestone() {
 		if _, err := gitx.CommitAll(r.S.Workdir, fmt.Sprintf("ratchet: m%03d attempt %d (candidate)", n, a)); err != nil {
@@ -909,7 +915,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 		}
 	}
 	r.S.Phase = PhaseCheck
-	r.ledger("worked", fmt.Sprintf("exit=%d timed_out=%v duration=%s", res.ExitCode, res.TimedOut, res.Duration.Round(time.Second)))
+	r.ledger("worked", fmt.Sprintf("exit=%d out_of_time=%v killed=%v duration=%s", res.ExitCode, res.OutOfTime, res.TimedOut, res.Duration.Round(time.Second)))
 	return r.save()
 }
 

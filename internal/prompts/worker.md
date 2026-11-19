@@ -49,7 +49,7 @@ Your changes are discarded, nothing counts against you, and ratchet will arrange
 - Outside the working directory, the only files you may write are {{.OutHandoff}} and {{.OutBlocked}}.
 - Do not run git commit, git reset, git checkout or git stash. Ratchet manages git.
 - Run the commands in the spec's ```checks block yourself before finishing.
-- You have about {{.WorkerMinutes}} minutes. When roughly 80% of that has passed, stop working and write the handoff.
+- You will be STOPPED at {{.Deadline}} (about {{.WorkerMinutes}} minutes from your start; run `date` to check the time). Write {{.OutHandoff}} EARLY - as soon as you have done your first real step - and update it as you go, so it is accurate even if you are stopped mid-task.{{if .AssetName}} Likewise write {{.OutRecipe}} and {{.OutPurpose}} early and keep them current.{{end}} Around 10 minutes before the deadline, stop starting new work and finalise.
 
 ## Unless you are blocked, before you stop ALWAYS write {{.OutHandoff}}
 ```
