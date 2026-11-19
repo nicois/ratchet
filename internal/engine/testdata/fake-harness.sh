@@ -7,6 +7,7 @@
 set -euo pipefail
 mode=${FAKE_MODE:-happy}
 out=$RATCHET_OUTPUT_FILE
+od=$RATCHET_OUT_DIR
 run=$RATCHET_RUN_DIR
 wd=$RATCHET_WORKDIR
 test -f "$RATCHET_PROMPT_FILE"
@@ -15,7 +16,7 @@ echo "fake $RATCHET_ROLE m$RATCHET_MILESTONE a$RATCHET_ATTEMPT mode=$mode"
 case $RATCHET_ROLE in
 assessor)
   echo "- hello.txt — the deliverable" > "$out"
-  cat > "$run/GOAL.md" <<'G'
+  cat > "$od/GOAL.md" <<'G'
 # Say hello
 
 ## Goal
@@ -36,13 +37,16 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
-  printf '# State\n\n## Done so far\n- planning\n' > "$run/STATE.md"
+  printf '# State\n\n## Done so far\n- planning\n' > "$od/STATE.md"
   if [ "$mode" = tamper ]; then
-    echo "tampered" >> "$run/GOAL.md"
-    echo junk > "$wd/planner-junk.txt"
+    # Attempts outside this role's permissions; under a sandbox they fail.
+    echo "tampered" >> "$run/GOAL.md" 2>/dev/null || echo "blocked: GOAL.md"
+    echo junk > "$wd/planner-junk.txt" 2>/dev/null || echo "blocked: worktree"
+    echo junk >> "$wd/.git" 2>/dev/null || echo "blocked: .git marker"
+    echo junk > "$run/state.json" 2>/dev/null || echo "blocked: state.json"
   fi
   if grep -qx hi "$wd/hello.txt" 2>/dev/null; then
-    echo "hello.txt exists and contains hi" > "$run/DONE.md"
+    echo "hello.txt exists and contains hi" > "$od/DONE.md"
     exit 0
   fi
   cat > "$out" <<'S'
@@ -67,7 +71,14 @@ grep -qx hi hello.txt
 S
   ;;
 worker)
-  if [ -f "$run/slow" ]; then echo partial > "$wd/partial.txt"; sleep "$(cat "$run/slow")"; rm -f "$wd/partial.txt"; fi
+  if [ "$mode" = tamper ]; then
+    echo junk >> "$wd/.git" 2>/dev/null || echo "blocked: .git marker"
+    git -C "$wd" commit -qm sneaky --allow-empty 2>/dev/null || echo "blocked: git commit"
+  fi
+  if [ -f "$run/slow" ]; then echo partial > "$wd/partial.txt"
+    # Uniquely named so tests can find exactly this run's process.
+    (exec -a "fake-agent-sleep-$(basename "$run")" sleep "$(cat "$run/slow")")
+    rm -f "$wd/partial.txt"; fi
   if [ "$mode" != lazy ]; then echo hi > "$wd/hello.txt"; fi
   printf '## Done\n- wrote hello.txt\n## Remaining\nnothing\n' > "$out"
   ;;

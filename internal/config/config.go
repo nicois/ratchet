@@ -80,8 +80,34 @@ type Limits struct {
 	KillGrace             Duration `yaml:"kill_grace"`              // added to role max_time before ratchet kills it
 }
 
+// Sandbox modes.
+const (
+	SandboxNone  = "none"
+	SandboxBwrap = "bwrap"
+)
+
+// Sandbox confines agents and checks with bubblewrap. Paths may start with ~/.
+type Sandbox struct {
+	Mode string `yaml:"mode"` // none | bwrap
+	// Writable paths besides the worktree (worker/checks) and the role's
+	// output directory: the harness's own state, toolchain caches.
+	Writable []string `yaml:"writable,omitempty"`
+	// ReadOnly paths re-protected inside Writable ones, e.g. the harness's
+	// config, skills and plugins, so an agent cannot plant code that runs
+	// later outside the sandbox.
+	ReadOnly []string `yaml:"read_only,omitempty"`
+	// Hide replaces paths with empty ones (secrets the agent does not need).
+	Hide []string `yaml:"hide,omitempty"`
+	// UnshareNet removes network access entirely (breaks remote model APIs
+	// and localhost model servers).
+	UnshareNet bool `yaml:"unshare_net,omitempty"`
+	// ExtraArgs are appended to the bwrap command line.
+	ExtraArgs []string `yaml:"extra_args,omitempty"`
+}
+
 type Config struct {
 	Harness Harness          `yaml:"harness"`
+	Sandbox Sandbox          `yaml:"sandbox"`
 	Roles   map[string]*Role `yaml:"roles"`
 	Limits  Limits           `yaml:"limits"`
 	// PromptsDir, if set, overrides built-in prompt templates. Files are named
@@ -107,6 +133,18 @@ func Default() *Config {
 			EnvUnset: []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"},
 		},
 		Roles: map[string]*Role{},
+		Sandbox: Sandbox{
+			Mode:     SandboxNone,
+			Writable: []string{"~/.omp", "~/.cache"},
+			ReadOnly: []string{
+				"~/.omp/agent/config.yml", "~/.omp/agent/models.yml",
+				"~/.omp/agent/AGENTS.md", "~/.omp/agent/RULES.md",
+				"~/.omp/agent/skills", "~/.omp/agent/tools", "~/.omp/agent/memories",
+				"~/.omp/plugins", "~/.omp/skills", "~/.omp/natives",
+				"~/.omp/update", "~/.omp/profiles", "~/.omp/.git",
+			},
+			Hide: []string{"~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh"},
+		},
 		Limits: Limits{
 			MaxIterations:         20,
 			MaxRejections:         2,
@@ -203,6 +241,25 @@ func (c *Config) merge(b []byte) error {
 		}
 		cur.Env = mergeMap(cur.Env, r.Env)
 	}
+	sb := over.Sandbox
+	if sb.Mode != "" {
+		c.Sandbox.Mode = sb.Mode
+	}
+	if sb.Writable != nil {
+		c.Sandbox.Writable = sb.Writable
+	}
+	if sb.ReadOnly != nil {
+		c.Sandbox.ReadOnly = sb.ReadOnly
+	}
+	if sb.Hide != nil {
+		c.Sandbox.Hide = sb.Hide
+	}
+	if sb.UnshareNet {
+		c.Sandbox.UnshareNet = true
+	}
+	if sb.ExtraArgs != nil {
+		c.Sandbox.ExtraArgs = sb.ExtraArgs
+	}
 	l := over.Limits
 	setInt(&c.Limits.MaxIterations, l.MaxIterations)
 	setInt(&c.Limits.MaxRejections, l.MaxRejections)
@@ -242,6 +299,9 @@ func (c *Config) validate() error {
 		if _, ok := defaultMaxTime[name]; !ok {
 			return fmt.Errorf("unknown role %q in config (valid: %v)", name, AllRoles)
 		}
+	}
+	if m := c.Sandbox.Mode; m != SandboxNone && m != SandboxBwrap {
+		return fmt.Errorf("sandbox.mode %q: must be %q or %q", m, SandboxNone, SandboxBwrap)
 	}
 	if len(c.Harness.Command) == 0 {
 		return errors.New("harness.command is empty")

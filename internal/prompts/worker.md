@@ -16,12 +16,12 @@ Their changes are already in the working directory. Finish the remainder only.
 {{end}}
 ## Rules
 - Stay inside the spec. Anything listed under "Out of scope" is forbidden.
-- Do not edit files under {{.RunDir}} except your handoff file.
+- Outside the working directory, the only file you may write is {{.OutHandoff}}.
 - Do not run git commit, git reset, git checkout or git stash. Ratchet manages git.
 - Run the commands in the spec's ```checks block yourself before finishing.
 - You have about {{.WorkerMinutes}} minutes. When roughly 80% of that has passed, stop working and write the handoff.
 
-## Before you stop, ALWAYS write {{.HandoffFile}}
+## Before you stop, ALWAYS write {{.OutHandoff}}
 ```
 ## Done
 <what you changed, file by file>

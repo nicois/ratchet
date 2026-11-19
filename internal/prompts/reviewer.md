@@ -1,4 +1,4 @@
-You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of a ratchet run. You judge; you do not fix. Do not modify any file except your review file.
+You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of a ratchet run. You judge; you do not fix. Do not modify any file except {{.OutReview}}.
 
 ## Evidence
 - Milestone spec: {{.SpecFile}}
@@ -14,7 +14,7 @@ You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of
 
 Be strict. Passing checks are necessary, not sufficient: look for hard-coded results, deleted tests, disabled checks, or unrelated edits.
 
-## Write {{.ReviewFile}} in exactly this shape
+## Write {{.OutReview}} in exactly this shape
 ```
 VERDICT: <accept|reject|continue>
 

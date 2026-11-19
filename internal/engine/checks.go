@@ -23,11 +23,14 @@ const maxCheckOutput = 3000
 
 // RunChecks executes each command with bash in dir. Ratchet runs checks
 // itself so verdicts rest on exit codes, not on an agent's claims.
-func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Duration) ([]CheckResult, bool) {
+//
+// wrap, if non-nil, transforms each argv (e.g. into a sandbox): checks run
+// code the worker wrote, so they get the worker's confinement.
+func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Duration, wrap func([]string) ([]string, error)) ([]CheckResult, bool) {
 	all := true
 	var out []CheckResult
 	for _, c := range cmds {
-		r := runCheck(ctx, dir, c, timeout)
+		r := runCheck(ctx, dir, c, timeout, wrap)
 		if r.ExitCode != 0 {
 			all = false
 		}
@@ -36,10 +39,18 @@ func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Dura
 	return out, all && len(cmds) > 0
 }
 
-func runCheck(ctx context.Context, dir, command string, timeout time.Duration) CheckResult {
+func runCheck(ctx context.Context, dir, command string, timeout time.Duration, wrap func([]string) ([]string, error)) CheckResult {
+	argv := []string{"bash", "-c", command}
+	if wrap != nil {
+		w, err := wrap(argv)
+		if err != nil {
+			return CheckResult{Command: command, ExitCode: -1, Output: err.Error()}
+		}
+		argv = w
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf

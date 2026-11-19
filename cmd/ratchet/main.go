@@ -19,6 +19,7 @@ import (
 	"github.com/nicois/ratchet/internal/config"
 	"github.com/nicois/ratchet/internal/engine"
 	"github.com/nicois/ratchet/internal/gitx"
+	"github.com/nicois/ratchet/internal/harness"
 )
 
 var version = "dev"
@@ -44,6 +45,9 @@ Usage:
   ratchet resume [--note TEXT] [--phase PHASE]
   ratchet abort [--reason TEXT]
   ratchet config            print the effective configuration
+  ratchet sandbox [--role ROLE] [--print] -- CMD...
+                            run CMD in a role's sandbox for the current run
+                            (default role: worker), to debug what a harness needs
   ratchet version
 
 Common flags: --run-dir DIR (default: the current run for this repo/dir), --config FILE
@@ -86,6 +90,8 @@ func main() {
 		code, err = cmdAbort(args)
 	case "config":
 		code, err = cmdConfig(args)
+	case "sandbox":
+		code, err = cmdSandbox(args)
 	case "version", "--version":
 		fmt.Println("ratchet", version)
 	case "help", "-h", "--help":
@@ -206,6 +212,9 @@ func cmdInit(args []string) (int, error) {
 		}
 	}
 	fmt.Print(r.Status().Text())
+	if r.S.Phase == engine.PhasePlan {
+		return exitOK, nil // confirmed (--yes) and ready for `ratchet run`
+	}
 	return phaseCode(r.S.Phase), nil
 }
 
@@ -453,6 +462,43 @@ func cmdStatus(args []string, wait bool) (int, error) {
 	}
 	if wait {
 		return phaseCode(s.Phase), nil
+	}
+	return exitOK, nil
+}
+
+func cmdSandbox(args []string) (int, error) {
+	var c common
+	fs := newFlags("sandbox", &c)
+	role := fs.String("role", config.RoleWorker, "role profile: assessor, planner, worker, reviewer or check")
+	printOnly := fs.Bool("print", false, "print the bwrap command instead of running it")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	argv := fs.Args()
+	if len(argv) == 0 {
+		argv = []string{"bash"}
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	full, err := r.SandboxCommand(*role, argv)
+	if err != nil {
+		return exitError, err
+	}
+	if *printOnly {
+		fmt.Println(harness.ShellQuote(full))
+		return exitOK, nil
+	}
+	cmd := exec.Command(full[0], full[1:]...)
+	cmd.Dir = r.S.Workdir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), nil
+		}
+		return exitError, err
 	}
 	return exitOK, nil
 }

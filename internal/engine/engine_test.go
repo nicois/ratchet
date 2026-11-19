@@ -15,6 +15,10 @@ import (
 
 // setup creates a git repo and a config pointing at the fake harness.
 func setup(t *testing.T, mode string) (repo, cfgPath string) {
+	return setupCfg(t, mode, "")
+}
+
+func setupCfg(t *testing.T, mode, extra string) (repo, cfgPath string) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
@@ -36,7 +40,7 @@ limits:
   kill_grace: 5s
 roles:
   worker: {max_time: 30s}
-`
+` + extra
 	must(t, os.WriteFile(cfgPath, []byte(cfg), 0o644))
 	return repo, cfgPath
 }
@@ -289,5 +293,98 @@ func TestEmptyRepo(t *testing.T) {
 	}
 	if _, err := gitx.Git(repo, "rev-parse", "--verify", r.S.Branch); err != nil {
 		t.Fatal("ratchet branch missing")
+	}
+}
+
+const sandboxCfg = `sandbox:
+  mode: bwrap
+  writable: []
+  read_only: []
+  hide: []
+`
+
+func requireBwrap(t *testing.T) {
+	t.Helper()
+	if err := exec.Command("bwrap", "--ro-bind", "/", "/", "--unshare-pid", "true").Run(); err != nil {
+		t.Skipf("bwrap unusable here: %v", err)
+	}
+}
+
+func newSandboxedRun(t *testing.T, mode string) *Run {
+	requireBwrap(t)
+	repo, cfg := setupCfg(t, mode, sandboxCfg)
+	r, err := Init(InitOptions{Dir: repo, Goal: "create hello.txt containing hi", ConfigPath: cfg, AutoConfirm: true})
+	must(t, err)
+	r.Log = t.Logf
+	return r
+}
+
+func TestSandboxHappyPath(t *testing.T) {
+	r := newSandboxedRun(t, "happy")
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete || r.S.Accepted != 1 {
+		t.Fatalf("phase=%s accepted=%d reason=%s", r.S.Phase, r.S.Accepted, r.S.EscalationReason)
+	}
+}
+
+// Under the sandbox, tampering is blocked by the kernel, so ratchet's
+// after-the-fact guards never have anything to repair.
+func TestSandboxBlocksTampering(t *testing.T) {
+	r := newSandboxedRun(t, "tamper")
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
+	}
+	es, _ := readLedger(r.P)
+	for _, e := range es {
+		if e.Event == "violation" {
+			t.Errorf("tampering reached the filesystem: %s", e.Detail)
+		}
+	}
+	plannerLog := readFile(filepath.Join(r.P.Logs(), "m001-a0-planner.log"))
+	for _, want := range []string{"blocked: GOAL.md", "blocked: worktree", "blocked: .git marker", "blocked: state.json"} {
+		if !strings.Contains(plannerLog, want) {
+			t.Errorf("planner log lacks %q:\n%s", want, plannerLog)
+		}
+	}
+	workerLog := readFile(filepath.Join(r.P.Logs(), "m001-a1-worker.log"))
+	for _, want := range []string{"blocked: .git marker", "blocked: git commit"} {
+		if !strings.Contains(workerLog, want) {
+			t.Errorf("worker log lacks %q:\n%s", want, workerLog)
+		}
+	}
+}
+
+func TestSandboxHardInterrupt(t *testing.T) {
+	r := newSandboxedRun(t, "happy")
+	ctx := context.Background()
+	must(t, r.Step(ctx))
+	must(t, r.Step(ctx))
+	must(t, os.WriteFile(filepath.Join(r.P.Dir, "slow"), []byte("60"), 0o644))
+	hard, cancel := context.WithCancel(ctx)
+	go func() { waitFor(t, filepath.Join(r.S.Workdir, "partial.txt")); cancel() }()
+	start := time.Now()
+	_ = r.Loop(hard, hard, 5, time.Time{})
+	if time.Since(start) > 30*time.Second {
+		t.Fatal("sandboxed agent was not killed promptly")
+	}
+	// The kernel tears down the PID namespace asynchronously after bwrap exits.
+	marker := "fake-agent-sleep-" + filepath.Base(r.P.Dir)
+	var out []byte
+	for i := 0; i < 50; i++ {
+		if out, _ = exec.Command("pgrep", "-f", marker).Output(); len(out) == 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(out) > 0 {
+		t.Fatalf("sandboxed agent survived: pids %s", strings.Fields(string(out)))
+	}
+	if _, err := os.Stat(filepath.Join(r.S.Workdir, "partial.txt")); err == nil {
+		t.Fatal("partial work not rolled back")
 	}
 }

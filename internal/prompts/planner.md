@@ -15,11 +15,11 @@ You are the PLANNER for a ratchet run. You choose ONE small next milestone. You 
 {{.Notice}}
 {{end}}
 ## Decide
-If the Definition of done in the goal is already fully met, write {{.DoneFile}} explaining why, with evidence. Ratchet will run the goal's checks to confirm. Then also update the state file (step B) and stop.
+If the Definition of done in the goal is already fully met, write {{.OutDone}} explaining why, with evidence. Ratchet will run the goal's checks to confirm. Then also update the state file (step B) and stop.
 
 Otherwise:
 
-A. Write the milestone spec to {{.SpecFile}} in exactly this shape:
+A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 
 ```
 # <milestone title, under 10 words>
@@ -50,10 +50,10 @@ Rules for a good milestone:
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
 - "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.
 
-B. Rewrite {{.StateFile}} (at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`, `## Likely next steps`. Keep it factual. It replaces the old content entirely.
+B. Rewrite {{.OutState}} (a copy of the current state is already there; at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`, `## Likely next steps`. Keep it factual. It replaces the old content entirely.
 
 {{if .Feedback}}## Your previous attempt was rejected by ratchet
 {{.Feedback}}
 Fix exactly these problems.
 {{end}}
-When the files are written, stop.
+Write only into {{.OutDir}}; ratchet collects your files from there. When they are written, stop.

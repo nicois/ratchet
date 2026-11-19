@@ -26,7 +26,8 @@ type TemplateData struct {
 	Workdir        string // where the agent works (worktree or cwd)
 	RunDir         string // ratchet state directory for this run
 	PromptFile     string // rendered prompt for this invocation
-	OutputFile     string // the primary file this role must write
+	OutDir         string // the only run-state directory this role may write
+	OutputFile     string // the primary file this role must write (inside OutDir)
 	MaxTimeSeconds int
 	Milestone      int
 	Attempt        int
@@ -38,6 +39,7 @@ func (d TemplateData) env() []string {
 		"RATCHET_WORKDIR=" + d.Workdir,
 		"RATCHET_RUN_DIR=" + d.RunDir,
 		"RATCHET_PROMPT_FILE=" + d.PromptFile,
+		"RATCHET_OUT_DIR=" + d.OutDir,
 		"RATCHET_OUTPUT_FILE=" + d.OutputFile,
 		"RATCHET_MAX_TIME_SECONDS=" + strconv.Itoa(d.MaxTimeSeconds),
 		"RATCHET_MILESTONE=" + strconv.Itoa(d.Milestone),
@@ -81,11 +83,18 @@ type Result struct {
 //
 // If echo is non-nil, the command line and the child's output are also
 // written to it, each output line prefixed with "[role] ".
-func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer) (*Result, error) {
+//
+// wrap, if non-nil, transforms the rendered argv (e.g. into a sandbox).
+func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer, wrap func([]string) ([]string, error)) (*Result, error) {
 	role := cfg.Roles[d.Role]
 	argv, err := Render(cfg.CommandFor(d.Role), role.ExtraArgs, d)
 	if err != nil {
 		return nil, err
+	}
+	if wrap != nil {
+		if argv, err = wrap(argv); err != nil {
+			return nil, err
+		}
 	}
 	deadline := time.Duration(d.MaxTimeSeconds)*time.Second + cfg.Limits.KillGrace.Duration
 	ctx, cancel := context.WithTimeout(ctx, deadline)

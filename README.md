@@ -32,6 +32,8 @@ ratchet run                                 # or: ratchet run --detach && ratche
 ratchet status [--json]
 ```
 
+Add `sandbox: {mode: bwrap}` to your config to confine agents (see below).
+
 Add `-v`/`--verbose` to `init`, `run` or `step` to see each harness command
 (shell-quoted, copy-pasteable), the agent's output live with a `[role]` prefix,
 and check results. Output always goes to `<run dir>/logs/` as well.
@@ -54,14 +56,20 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `ledger.jsonl` | ratchet (append-only) | every event |
 | `milestones/NNN/spec.md` | planner | objective, deliverable, out of scope, ```checks |
 | `milestones/NNN/attempt-K/` | worker/ratchet/reviewer | `HANDOFF.md`, `checks.md`, `diff.patch`, `review.md`, prompts |
+| `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |
 | `logs/` | ratchet | harness output per role invocation |
 
 ## Guarantees ratchet enforces (not just asks for)
 
 - **Checks are run by ratchet**, not reported by agents. A reviewer `accept` with
   failing checks is overridden to `reject`.
+- **Roles write only their own output directory**; ratchet validates it before
+  anything reaches the run state, so agents cannot corrupt `state.json`, the
+  ledger or `STATE.md`.
 - **Read-only roles stay read-only**: edits by the planner/reviewer to the work
-  tree are discarded; edits to the locked `GOAL.md` by any role are reverted.
+  tree are discarded; edits to the locked `GOAL.md` by any role are reverted;
+  a tampered worktree `.git` marker is restored. With the sandbox enabled these
+  writes are refused by the kernel instead.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates.
 - **Bounded loops**: `max_rejections` per milestone, then it is abandoned and
@@ -124,6 +132,43 @@ limits:
 # worktree_root: ~/worktrees
 ```
 
-**Safety:** without a sandbox, agents run with your user's permissions
-(`--auto-approve`). The worktree isolates git history, not the filesystem.
-Container isolation is planned.
+## Sandbox (bubblewrap)
+
+```yaml
+sandbox:
+  mode: bwrap                 # default: none
+  writable: [~/.omp, ~/.cache]                  # the harness's state, toolchain caches
+  read_only: [~/.omp/agent/config.yml, ~/.omp/agent/skills, ~/.omp/plugins, ...]
+  hide: [~/.ssh, ~/.gnupg, ~/.aws, ~/.config/gh] # replaced by empty read-only dirs
+  unshare_net: false          # true also blocks localhost model servers
+  extra_args: []              # appended to the bwrap command line
+```
+
+With `mode: bwrap` every agent and every check runs under
+[bubblewrap](https://github.com/containers/bubblewrap) (unprivileged; needs user
+namespaces). The filesystem is read-only except:
+
+| | worktree | worktree `.git` marker, repo `.git/`, run dir | role output dir | `writable` |
+|---|---|---|---|---|
+| worker, checks | **rw** | ro | rw (worker) | rw |
+| assessor, planner, reviewer | ro | ro | rw | rw |
+
+`/tmp` is private, the agent runs in its own PID namespace (it and all its
+children die with ratchet), and `read_only` re-protects paths inside `writable`
+ones. The defaults keep omp's config, skills, plugins and memories read-only,
+so an agent cannot plant something that runs later outside the sandbox. Because
+the git directory is read-only, agents can `git diff`/`log`/`status` but not
+commit, stash or reset.
+
+Debug what a harness needs with the role's exact profile:
+
+```
+ratchet sandbox -- omp -p "say hi"          # worker profile (default)
+ratchet sandbox --role reviewer -- bash      # interactive shell
+ratchet sandbox --print -- true              # show the bwrap command
+```
+
+**Limits:** the sandbox restricts writes, not reads (beyond `hide`) or the
+network, so a malicious agent could still read and send out data. Without the
+sandbox, agents run with your user's full permissions (`--auto-approve`); the
+worktree isolates git history, not the filesystem.

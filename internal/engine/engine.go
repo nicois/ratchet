@@ -19,6 +19,7 @@ import (
 	"github.com/nicois/ratchet/internal/gitx"
 	"github.com/nicois/ratchet/internal/harness"
 	"github.com/nicois/ratchet/internal/prompts"
+	"github.com/nicois/ratchet/internal/sandbox"
 	"github.com/nicois/ratchet/internal/spec"
 )
 
@@ -78,6 +79,9 @@ func Open(dir, explicitConfig string) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := sandbox.Check(cfg.Sandbox); err != nil {
+		return nil, err
+	}
 	return &Run{P: p, S: s, Cfg: cfg}, nil
 }
 
@@ -115,6 +119,9 @@ func Init(o InitOptions) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := sandbox.Check(cfg.Sandbox); err != nil {
+		return nil, err
+	}
 	slug := o.Slug
 	if slug == "" {
 		slug = slugify(o.Goal)
@@ -150,6 +157,7 @@ func Init(o InitOptions) (*Run, error) {
 		if err := gitx.AddWorktree(top, s.Workdir, s.Branch, head); err != nil {
 			return nil, err
 		}
+		s.GitMarker = readFile(filepath.Join(s.Workdir, ".git"))
 	}
 	base := StateBase(dir)
 	p := Paths{Dir: filepath.Join(base, "runs", id)}
@@ -290,6 +298,7 @@ func (r *Run) Loop(ctx, drain context.Context, maxIter int, deadline time.Time) 
 		maxIter = r.Cfg.Limits.MaxIterations
 	}
 	plans := 0
+	r.logf("sandbox: %s", sandbox.Describe(r.Cfg.Sandbox))
 	for {
 		if r.S.Phase == PhaseComplete {
 			return nil
@@ -392,6 +401,7 @@ func (r *Run) rollbackInflight() {
 		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
 	}
 	if r.S.Git {
+		r.repairGitMarker("interrupted " + string(r.S.Phase))
 		// HEAD is the notch, or the previous candidate when continuing.
 		_ = gitx.ResetHard(r.S.Workdir, "HEAD")
 	}
@@ -404,11 +414,13 @@ type promptData struct {
 	Workdir, RunDir                                            string
 	SpecFile, HandoffFile, ChecksFile, DiffFile, ReviewFile    string
 	PrevHandoffFile, PrevReviewFile                            string
-	MilestoneLabel                                             string
-	Attempt, MaxStateLines, WorkerMinutes                      int
-	ContinueAllowed                                            bool
-	History                                                    []string
-	Notice, Feedback                                           string
+	// Output paths: the only files a role writes, all inside its OutDir.
+	OutDir, OutGoal, OutResources, OutState, OutSpec, OutDone, OutHandoff, OutReview string
+	MilestoneLabel                                                                   string
+	Attempt, MaxStateLines, WorkerMinutes                                            int
+	ContinueAllowed                                                                  bool
+	History                                                                          []string
+	Notice, Feedback                                                                 string
 }
 
 func (r *Run) baseData() promptData {
@@ -432,8 +444,91 @@ func (r *Run) baseData() promptData {
 	return d
 }
 
-// invoke renders the role prompt and runs the harness once.
-func (r *Run) invoke(ctx context.Context, role, promptPath, output string, d promptData) (*harness.Result, error) {
+// Output file names inside a role's OutDir.
+const (
+	outGoal      = "GOAL.md"
+	outResources = "RESOURCES.md"
+	outState     = "STATE.md"
+	outSpec      = "spec.md"
+	outDone      = "DONE.md"
+	outHandoff   = "HANDOFF.md"
+	outReview    = "review.md"
+)
+
+// primaryOutput is the file a role must produce (exported to the harness).
+var primaryOutput = map[string]string{
+	config.RoleAssessor: outResources,
+	config.RolePlanner:  outSpec,
+	config.RoleWorker:   outHandoff,
+	config.RoleReviewer: outReview,
+}
+
+// prepareOut creates a fresh OutDir for role, seeds it with copies of files
+// the role edits, and fills the Out* prompt fields.
+func (r *Run) prepareOut(role string, d *promptData, seed map[string]string) (string, error) {
+	dir := r.P.OutDir(r.S.Milestone, r.S.Attempt, role)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	for name, src := range seed {
+		if err := copyFile(src, filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	d.OutDir = dir
+	d.OutGoal, d.OutResources, d.OutState = filepath.Join(dir, outGoal), filepath.Join(dir, outResources), filepath.Join(dir, outState)
+	d.OutSpec, d.OutDone = filepath.Join(dir, outSpec), filepath.Join(dir, outDone)
+	d.OutHandoff, d.OutReview = filepath.Join(dir, outHandoff), filepath.Join(dir, outReview)
+	return dir, nil
+}
+
+// sandboxSpec is the confinement profile for a role ("" = checks).
+func (r *Run) sandboxSpec(role, outDir string) sandbox.Spec {
+	common := ""
+	if r.S.Git {
+		common = gitx.CommonDir(r.S.Workdir)
+	}
+	return sandbox.Spec{
+		Workdir:         r.S.Workdir,
+		WorkdirWritable: role == config.RoleWorker || role == "",
+		GitCommonDir:    common,
+		RunDir:          r.P.Dir,
+		OutDir:          outDir,
+	}
+}
+
+// SandboxCommand wraps argv in role's sandbox profile for this run, with a
+// scratch output directory, for debugging what a harness needs. role "check"
+// uses the checks' profile.
+func (r *Run) SandboxCommand(role string, argv []string) ([]string, error) {
+	if !sandbox.Enabled(r.Cfg.Sandbox) {
+		return nil, errors.New("sandbox.mode is none; set it to bwrap in the config first")
+	}
+	if role == "check" {
+		role = ""
+	} else if _, ok := r.Cfg.Roles[role]; !ok {
+		return nil, fmt.Errorf("unknown role %q (valid: %v, check)", role, config.AllRoles)
+	}
+	out := filepath.Join(r.P.Dir, "out", "debug-"+role)
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return nil, err
+	}
+	return sandbox.Wrap(r.Cfg.Sandbox, r.sandboxSpec(role, out), argv)
+}
+
+func (r *Run) checkWrapper() func([]string) ([]string, error) {
+	if !sandbox.Enabled(r.Cfg.Sandbox) {
+		return nil
+	}
+	return sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec("", ""))
+}
+
+// invoke renders the role prompt and runs the harness once. d.OutDir must be
+// prepared (see prepareOut).
+func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData) (*harness.Result, error) {
 	tmpl, err := prompts.Load(r.Cfg.PromptsDir, role)
 	if err != nil {
 		return nil, err
@@ -455,12 +550,17 @@ func (r *Run) invoke(ctx context.Context, role, promptPath, output string, d pro
 	rc := r.Cfg.Roles[role]
 	td := harness.TemplateData{
 		Role: role, Workdir: r.S.Workdir, RunDir: r.P.Dir, PromptFile: promptPath,
-		OutputFile: output, MaxTimeSeconds: int(rc.MaxTime.Seconds()),
-		Milestone: r.S.Milestone, Attempt: r.S.Attempt,
+		OutDir: d.OutDir, OutputFile: filepath.Join(d.OutDir, primaryOutput[role]),
+		MaxTimeSeconds: int(rc.MaxTime.Seconds()),
+		Milestone:      r.S.Milestone, Attempt: r.S.Attempt,
+	}
+	var wrap func([]string) ([]string, error)
+	if sandbox.Enabled(r.Cfg.Sandbox) {
+		wrap = sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec(role, d.OutDir))
 	}
 	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
 	r.logf("running %s (m%03d a%d, budget %s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration)
-	res, err := harness.Run(ctx, r.Cfg, td, log, r.Verbose)
+	res, err := harness.Run(ctx, r.Cfg, td, log, r.Verbose, wrap)
 	if err != nil {
 		return nil, err
 	}
@@ -470,32 +570,70 @@ func (r *Run) invoke(ctx context.Context, role, promptPath, output string, d pro
 	return res, nil
 }
 
-// invokeValidated runs a role, validates its output, and retries once with
-// the validation error as feedback.
-func (r *Run) invokeValidated(ctx context.Context, role, promptPath, output string, d promptData, validate func() error) error {
+// invokeValidated runs a role in a fresh OutDir (seeded from seed), checks
+// its output with validate(outDir), and retries once with the validation
+// error as feedback. On success it returns the OutDir for the caller to
+// collect from.
+func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d promptData, seed map[string]string, validate func(out string) error) (string, error) {
 	var verr error
 	for try := 0; try < 2; try++ {
 		if try > 0 {
 			d.Feedback = verr.Error()
 			r.logf("%s output invalid, retrying: %v", role, verr)
 		}
-		if _, err := r.invoke(ctx, role, promptPath, output, d); err != nil {
-			return err
+		out, err := r.prepareOut(role, &d, seed)
+		if err != nil {
+			return "", err
+		}
+		if _, err := r.invoke(ctx, role, promptPath, d); err != nil {
+			return "", err
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 		r.guardReadOnly(role)
-		if verr = validate(); verr == nil {
-			return nil
+		if verr = validate(out); verr == nil {
+			return out, nil
 		}
 	}
-	return fmt.Errorf("%s produced invalid output twice: %w", role, verr)
+	return "", fmt.Errorf("%s produced invalid output twice: %w", role, verr)
+}
+
+// collect copies validated outputs into the run state. Missing sources are
+// skipped.
+func collect(out string, files map[string]string) error {
+	for name, dst := range files {
+		src := filepath.Join(out, name)
+		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := copyFile(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// repairGitMarker restores the worktree's .git file if an agent changed or
+// removed it (only possible without the sandbox); without it every git
+// operation on the worktree would fail.
+func (r *Run) repairGitMarker(who string) {
+	if !r.S.Git || r.S.GitMarker == "" {
+		return
+	}
+	p := filepath.Join(r.S.Workdir, ".git")
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && readFile(p) == r.S.GitMarker {
+		return
+	}
+	_ = os.RemoveAll(p)
+	_ = os.WriteFile(p, []byte(r.S.GitMarker), 0o644)
+	r.ledger("violation", who+" modified the worktree's .git marker; restored")
 }
 
 // guardReadOnly undoes edits by roles that must not touch the work tree or
 // the locked goal. In git mode the work tree is restored to HEAD.
 func (r *Run) guardReadOnly(role string) {
+	r.repairGitMarker(role)
 	if r.S.GoalHash != "" && fileHash(r.P.Goal()) != r.S.GoalHash {
 		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
 		r.ledger("violation", role+" modified GOAL.md; restored")
@@ -511,13 +649,15 @@ func (r *Run) guardReadOnly(role string) {
 
 func (r *Run) stepAssess(ctx context.Context) error {
 	d := r.baseData()
-	err := r.invokeValidated(ctx, config.RoleAssessor, r.P.AssessPrompt(), r.P.Resources(), d, func() error {
+	seed := map[string]string{outGoal: r.P.Goal()}
+	out, err := r.invokeValidated(ctx, config.RoleAssessor, r.P.AssessPrompt(), d, seed, func(out string) error {
 		var errs []string
-		if !nonEmpty(r.P.Resources()) {
-			errs = append(errs, r.P.Resources()+" is missing or empty")
+		res, goal := filepath.Join(out, outResources), filepath.Join(out, outGoal)
+		if !nonEmpty(res) {
+			errs = append(errs, res+" is missing or empty")
 		}
-		if err := validateGoal(readFile(r.P.Goal())); err != nil {
-			errs = append(errs, r.P.Goal()+": "+err.Error())
+		if err := validateGoal(readFile(goal)); err != nil {
+			errs = append(errs, goal+": "+err.Error())
 		}
 		if len(errs) > 0 {
 			return errors.New(strings.Join(errs, "; "))
@@ -525,6 +665,9 @@ func (r *Run) stepAssess(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := collect(out, map[string]string{outGoal: r.P.Goal(), outResources: r.P.Resources()}); err != nil {
 		return err
 	}
 	r.S.Phase = PhaseAwaitConfirm
@@ -568,17 +711,19 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	d.History = r.history(8)
 
 	var parsed *spec.Milestone
-	err := r.invokeValidated(ctx, config.RolePlanner, r.P.PlannerPrompt(r.S.Milestone), r.P.Spec(r.S.Milestone), d, func() error {
+	seed := map[string]string{outState: r.P.StateDoc()}
+	out, err := r.invokeValidated(ctx, config.RolePlanner, r.P.PlannerPrompt(r.S.Milestone), d, seed, func(out string) error {
 		var errs []string
-		if err := spec.ValidateState(readFile(r.P.StateDoc()), r.Cfg.Limits.MaxStateLines); err != nil {
+		if err := spec.ValidateState(readFile(filepath.Join(out, outState)), r.Cfg.Limits.MaxStateLines); err != nil {
 			errs = append(errs, err.Error())
 		}
-		if nonEmpty(r.P.Done()) {
+		if nonEmpty(filepath.Join(out, outDone)) {
 			parsed = nil
 		} else {
-			m, err := spec.ParseMilestone(readFile(r.P.Spec(r.S.Milestone)))
+			p := filepath.Join(out, outSpec)
+			m, err := spec.ParseMilestone(readFile(p))
 			if err != nil {
-				errs = append(errs, r.P.Spec(r.S.Milestone)+": "+err.Error())
+				errs = append(errs, p+": "+err.Error())
 			}
 			parsed = m
 		}
@@ -588,6 +733,15 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	dst := map[string]string{outState: r.P.StateDoc()}
+	if parsed == nil {
+		dst[outDone] = r.P.Done()
+	} else {
+		dst[outSpec] = r.P.Spec(r.S.Milestone)
+	}
+	if err := collect(out, dst); err != nil {
 		return err
 	}
 	r.S.Notice = ""
@@ -604,7 +758,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 // verifyDone runs the goal's own checks when the planner claims completion.
 func (r *Run) verifyDone(ctx context.Context) error {
 	cmds := spec.ChecksBlock(readFile(r.P.Goal()))
-	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration)
+	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper())
 	r.echoChecks("goal check", rs)
 	_ = os.WriteFile(r.P.GoalChecks(), []byte(FormatChecks("Goal checks", rs, pass)), 0o644)
 	if r.S.Git {
@@ -624,6 +778,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 	n, a := r.S.Milestone, r.S.Attempt
 	// Idempotent entry: discard leftovers from a crashed or killed earlier try.
 	if r.S.Git {
+		r.repairGitMarker("an earlier attempt")
 		if err := gitx.ResetHard(r.S.Workdir, "HEAD"); err != nil {
 			return err
 		}
@@ -633,7 +788,11 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return err
 	}
 	d := r.baseData()
-	res, err := r.invoke(ctx, config.RoleWorker, r.P.Prompt(n, a, config.RoleWorker), r.P.Handoff(n, a), d)
+	out, err := r.prepareOut(config.RoleWorker, &d, nil)
+	if err != nil {
+		return err
+	}
+	res, err := r.invoke(ctx, config.RoleWorker, r.P.Prompt(n, a, config.RoleWorker), d)
 	if err != nil {
 		return err
 	}
@@ -641,6 +800,9 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return ctx.Err()
 	}
 	r.guardReadOnly(config.RoleWorker)
+	if err := collect(out, map[string]string{outHandoff: r.P.Handoff(n, a)}); err != nil {
+		return err
+	}
 	if !nonEmpty(r.P.Handoff(n, a)) {
 		_ = os.WriteFile(r.P.Handoff(n, a), []byte(fmt.Sprintf("(ratchet) The worker wrote no handoff. Exit code %d, timed out: %v.\n", res.ExitCode, res.TimedOut)), 0o644)
 	}
@@ -660,7 +822,7 @@ func (r *Run) stepCheck(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("spec became invalid: %w", err)
 	}
-	rs, pass := RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration)
+	rs, pass := RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper())
 	r.echoChecks("check", rs)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -694,13 +856,18 @@ func (r *Run) stepReview(ctx context.Context) error {
 	n, a := r.S.Milestone, r.S.Attempt
 	d := r.baseData()
 	var rev *spec.Review
-	err := r.invokeValidated(ctx, config.RoleReviewer, r.P.Prompt(n, a, config.RoleReviewer), r.P.Review(n, a), d, func() error {
+	out, err := r.invokeValidated(ctx, config.RoleReviewer, r.P.Prompt(n, a, config.RoleReviewer), d, nil, func(out string) error {
 		var err error
-		rev, err = spec.ParseReview(readFile(r.P.Review(n, a)))
+		rev, err = spec.ParseReview(readFile(filepath.Join(out, outReview)))
 		return err
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if err == nil {
+		if cerr := collect(out, map[string]string{outReview: r.P.Review(n, a)}); cerr != nil {
+			return cerr
+		}
 	}
 	if err != nil {
 		// Two unusable reviews: fail safe.

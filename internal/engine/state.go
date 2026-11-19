@@ -51,6 +51,7 @@ type State struct {
 	BaseCommit string `json:"base_commit,omitempty"`
 	Notch      string `json:"notch,omitempty"` // last accepted commit
 	ConfigPath string `json:"config_path,omitempty"`
+	GitMarker  string `json:"git_marker,omitempty"` // contents of the worktree's .git file
 
 	Milestone      int    `json:"milestone"`
 	MilestoneTitle string `json:"milestone_title,omitempty"`
@@ -104,6 +105,12 @@ func (p Paths) Handoff(n, a int) string { return filepath.Join(p.AttemptDir(n, a
 func (p Paths) Checks(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "checks.md") }
 func (p Paths) Diff(n, a int) string    { return filepath.Join(p.AttemptDir(n, a), "diff.patch") }
 func (p Paths) Review(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "review.md") }
+
+// OutDir is the fresh, writable directory for one role invocation. Roles
+// write only here; ratchet validates and copies results into the run state.
+func (p Paths) OutDir(n, a int, role string) string {
+	return filepath.Join(p.Dir, "out", fmt.Sprintf("m%03d-a%d-%s", n, a, role))
+}
 func (p Paths) Prompt(n, a int, role string) string {
 	return filepath.Join(p.AttemptDir(n, a), "prompt-"+role+".md")
 }
