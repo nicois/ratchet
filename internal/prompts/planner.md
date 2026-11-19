@@ -47,6 +47,7 @@ Rules for a good milestone:
 - One deliverable. No "and also".
 - Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it.
 - Never repeat anything listed in the dead ends file. Read it first.
+- Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
 - "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.
 
 B. Rewrite {{.StateFile}} (at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`, `## Likely next steps`. Keep it factual. It replaces the old content entirely.

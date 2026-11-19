@@ -50,3 +50,14 @@ func TestValidateState(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGitProblems(t *testing.T) {
+	bad := strings.Replace(goodSpec, "go vet ./...", `test "$(git status --porcelain)" = ""`, 1) + "\n## Steps\n1. Write it.\n2. git add . && git commit -m x\n"
+	_, err := ParseMilestone(bad)
+	if err == nil || !strings.Contains(err.Error(), "git state") || !strings.Contains(err.Error(), "step") {
+		t.Fatalf("want git problems for check and step, got %v", err)
+	}
+	if errs := GitProblems([]string{"git diff --quiet HEAD -- docs", "grep -q gitignore .gitignore"}, "1. read the git log"); len(errs) != 0 {
+		t.Fatalf("false positives: %v", errs)
+	}
+}

@@ -34,4 +34,6 @@ You are the ASSESSOR for a ratchet run. Your job is to prepare a solid starting 
 {{.Feedback}}
 Fix exactly these problems.
 {{end}}
+Ratchet commits accepted work itself. Never mention committing in the goal, and never use git commands (commit, status, add, push, ...) in checks: test the files and behaviour instead.
+
 When both files are written, stop.

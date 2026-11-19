@@ -231,9 +231,11 @@ func validateGoal(text string) error {
 			errs = append(errs, "missing section "+h)
 		}
 	}
-	if len(spec.ChecksBlock(text)) == 0 {
+	checks := spec.ChecksBlock(text)
+	if len(checks) == 0 {
 		errs = append(errs, "no goal check commands in a ```checks block under ## Definition of done")
 	}
+	errs = append(errs, spec.GitProblems(checks, "")...)
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}

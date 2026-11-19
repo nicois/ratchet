@@ -46,6 +46,7 @@ func ParseMilestone(text string) (*Milestone, error) {
 	if len(m.Checks) == 0 {
 		errs = append(errs, "no check commands: put at least one shell command in a ```checks fenced block under ## Checks")
 	}
+	errs = append(errs, GitProblems(m.Checks, secs["steps"])...)
 	if len(errs) > 0 {
 		return m, errors.New(strings.Join(errs, "; "))
 	}
@@ -69,6 +70,26 @@ func ChecksBlock(text string) []string {
 		}
 	}
 	return out
+}
+
+var gitStateRE = regexp.MustCompile(`\bgit\s+(-C\s+\S+\s+)?(commit|push|add|status|stash|reset|checkout|switch|rebase|merge|tag)\b`)
+
+// GitProblems flags git operations in checks or steps. Ratchet owns git: it
+// commits the candidate before running checks and squashes accepted work, so
+// commit steps conflict with it and git-state checks are always true.
+func GitProblems(checks []string, steps string) []string {
+	var errs []string
+	for _, c := range checks {
+		if gitStateRE.MatchString(c) {
+			errs = append(errs, fmt.Sprintf("check %q inspects or changes git state; ratchet commits accepted work itself, so test files and behaviour instead", c))
+		}
+	}
+	for _, line := range lines(steps) {
+		if gitStateRE.MatchString(line) {
+			errs = append(errs, fmt.Sprintf("step %q runs git; remove it, ratchet commits accepted work itself", strings.TrimSpace(line)))
+		}
+	}
+	return errs
 }
 
 // Verdict values a reviewer may return.
