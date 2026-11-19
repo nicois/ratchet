@@ -703,7 +703,7 @@ func TestRoadmap(t *testing.T) {
 		t.Fatal("retry did not keep the first try's spec")
 	}
 	// Every role is told when it will be stopped.
-	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "You will be STOPPED at") || !strings.Contains(p, "You do NOT investigate") {
+	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "You will be STOPPED at") || !strings.Contains(p, "you do not investigate") {
 		t.Fatal("planner prompt lacks its deadline / no-investigation rule")
 	}
 	// The kept roadmap is the latest valid one, shown in status as advisory.

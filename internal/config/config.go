@@ -55,6 +55,9 @@ type Harness struct {
 	// EnvUnset removes inherited environment variables (e.g. markers that make
 	// a harness think it is nested inside another agent session).
 	EnvUnset []string `yaml:"env_unset,omitempty"`
+	// ToolsFlag prefixes a role's comma-joined tools list; the result is
+	// spliced in at the "{{.ExtraArgs}}" marker, before extra_args.
+	ToolsFlag string `yaml:"tools_flag,omitempty"`
 }
 
 // Role holds per-role overrides.
@@ -64,6 +67,10 @@ type Role struct {
 	// ExtraArgs are spliced in at the "{{.ExtraArgs}}" marker, e.g.
 	// ["--model", "qwen3-coder", "--thinking", "low"].
 	ExtraArgs []string `yaml:"extra_args,omitempty"`
+	// Tools limits the harness to these tools (harness.tools_flag). Unset
+	// takes ratchet's default for the role; an empty list passes no flag, so
+	// the harness's own defaults apply.
+	Tools []string `yaml:"tools"`
 	// MaxTime is the role's wall-clock budget. Passed to the template as
 	// .MaxTimeSeconds and enforced by ratchet (plus a grace period).
 	MaxTime Duration `yaml:"max_time"`
@@ -135,7 +142,8 @@ func Default() *Config {
 				ExtraArgsMarker,
 				"@{{.PromptFile}}",
 			},
-			EnvUnset: []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"},
+			EnvUnset:  []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"},
+			ToolsFlag: "--tools=",
 		},
 		Roles: map[string]*Role{},
 		Sandbox: Sandbox{
@@ -164,6 +172,33 @@ func Default() *Config {
 			MaxDeliverables:       3,
 		},
 	}
+}
+
+// readOnlyTools is enough to read, search and write the role's own output
+// files, and nothing more: no shell, code execution, web search or
+// subagents. A role that cannot run tools cannot drift into doing a
+// worker's job. (The sandbox still decides where writes may land.)
+var readOnlyTools = []string{"read", "grep", "glob", "write", "edit"}
+
+// defaultTools is used when a role sets no tools; nil = harness defaults.
+var defaultTools = map[string][]string{
+	RoleAssessor: readOnlyTools,
+	RolePlanner:  readOnlyTools,
+	RoleReviewer: readOnlyTools,
+}
+
+// ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
+// tools flag (if the role has a tools list) followed by its extra_args.
+func (c *Config) ArgsFor(role string) []string {
+	r := c.Roles[role]
+	if r == nil {
+		return nil
+	}
+	var a []string
+	if len(r.Tools) > 0 && c.Harness.ToolsFlag != "" {
+		a = append(a, c.Harness.ToolsFlag+strings.Join(r.Tools, ","))
+	}
+	return append(a, r.ExtraArgs...)
 }
 
 var defaultMaxTime = map[string]time.Duration{
@@ -230,6 +265,9 @@ func (c *Config) merge(b []byte) error {
 	if over.Harness.EnvUnset != nil {
 		c.Harness.EnvUnset = over.Harness.EnvUnset
 	}
+	if over.Harness.ToolsFlag != "" {
+		c.Harness.ToolsFlag = over.Harness.ToolsFlag
+	}
 	for name, r := range over.Roles {
 		if r == nil {
 			continue
@@ -244,6 +282,9 @@ func (c *Config) merge(b []byte) error {
 		}
 		if r.ExtraArgs != nil {
 			cur.ExtraArgs = r.ExtraArgs
+		}
+		if r.Tools != nil {
+			cur.Tools = r.Tools
 		}
 		if r.MaxTime.Duration != 0 {
 			cur.MaxTime = r.MaxTime
@@ -321,6 +362,9 @@ func (c *Config) fill() {
 		}
 		if r.MaxTime.Duration == 0 {
 			r.MaxTime = Duration{defaultMaxTime[name]}
+		}
+		if r.Tools == nil {
+			r.Tools = defaultTools[name]
 		}
 	}
 }

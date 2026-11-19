@@ -135,6 +135,10 @@ each one.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates. The retry keeps the first
   try's files to repair, and if the first try ran out of time it is told so.
+- **Tool allow-lists**: the assessor, planner and reviewer get only
+  `read, grep, glob, write, edit` (no shell, code execution, web search or
+  subagents), so they cannot drift into doing a worker's job; the sandbox
+  still decides where their writes land. Workers keep the harness defaults.
 - **Every role is told its deadline** (a clock time) and to write its outputs
   early. Planners are told not to investigate (download, decode, run tools):
   an unknown fact becomes the next milestone instead.
@@ -177,12 +181,13 @@ harness:
   # argv template used for every role. Elements are Go text/templates over:
   #   .Role .Workdir .RunDir .OutDir .PromptFile .OutputFile .SessionDir .AssetsDir
   #   .MaxTimeSeconds .Milestone .Attempt
-  # The element "{{.ExtraArgs}}" expands to the role's extra_args.
+  # The element "{{.ExtraArgs}}" expands to the role's tools flag, then its extra_args.
   # The same values are exported as RATCHET_ROLE, RATCHET_WORKDIR, RATCHET_RUN_DIR, ...
   command: [omp, -p, --session-dir, "{{.SessionDir}}", --no-title, --cwd, "{{.Workdir}}", --add-dir, "{{.RunDir}}",
             --max-time, "{{.MaxTimeSeconds}}", --auto-approve, "{{.ExtraArgs}}", "@{{.PromptFile}}"]
   env: {}
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
+  tools_flag: "--tools="     # a role's tools list becomes --tools=read,grep,...
 
 roles:                       # assessor | planner | worker | reviewer
   worker:
@@ -190,6 +195,8 @@ roles:                       # assessor | planner | worker | reviewer
     max_time: 30m
   reviewer:
     extra_args: [--model, sonnet]
+    # tools: [read, grep, glob, write, edit]   # the default for assessor/planner/reviewer
+    # tools: []              # no flag: the harness's own default tools
     # command: [...]         # replaces harness.command for this role only
 
 limits:

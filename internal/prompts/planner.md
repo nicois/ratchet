@@ -21,9 +21,9 @@ Assets built by earlier runs of this repository (reusable): {{.CatalogFile}}
 {{.Notice}}
 {{end}}
 ## Time and scope
-You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start; run `date` to check). Plan from what the documents above already say: skim, do not study. Write your three files (A, B, C below) by the halfway point at the latest, then refine them if time remains. A planner that is stopped before writing them has wasted the whole round.
+You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Skim the documents above, then write your three files (A, B, C below) by the halfway point; refine them if time remains.
 
-You do NOT investigate. Do not download anything, run analysis tools, dump or decode binaries, or test hypotheses: that is a worker's job, and you would be doing it without a spec, checks or review. Reading files and listing directories is fine. If the next step depends on something nobody has established yet, establishing it IS the next milestone - plan that, and leave the conclusion to the worker.
+You plan; you do not investigate. If the next step depends on something nobody has established yet, establishing it IS the next milestone: plan that, and leave the finding to the worker.
 
 ## Decide
 If a worker was BLOCKED (see the notice and history), meet its need FIRST: usually an asset milestone for a tool or dataset, or a small prerequisite code milestone. Then plan the paused work again later (you may reuse its spec). A worker reporting a need is normal, not a failure.

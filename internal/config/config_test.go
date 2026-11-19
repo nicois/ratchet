@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,5 +68,27 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestToolsDefaultsAndOverride(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	p := filepath.Join(dir, "c.yaml")
+	os.WriteFile(p, []byte("roles:\n  planner:\n    tools: [read, bash]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
+	c, _, err := Load(dir, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string][]string{
+		RolePlanner:  {"--tools=read,bash", "--model", "m"},
+		RoleAssessor: {"--tools=read,grep,glob,write,edit"},
+		RoleReviewer: nil, // explicit empty list: harness defaults
+		RoleWorker:   nil, // workers are unrestricted by default
+	}
+	for role, want := range cases {
+		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: got %q want %q", role, got, want)
+		}
 	}
 }

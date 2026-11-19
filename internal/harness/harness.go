@@ -95,8 +95,7 @@ type Result struct {
 //
 // wrap, if non-nil, transforms the rendered argv (e.g. into a sandbox).
 func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer, wrap func([]string) ([]string, error)) (*Result, error) {
-	role := cfg.Roles[d.Role]
-	argv, err := Render(cfg.CommandFor(d.Role), role.ExtraArgs, d)
+	argv, err := Render(cfg.CommandFor(d.Role), cfg.ArgsFor(d.Role), d)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +117,7 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = d.Workdir
-	cmd.Env = buildEnv(cfg, role, d)
+	cmd.Env = buildEnv(cfg, cfg.Roles[d.Role], d)
 	cmd.Stdin = nil
 	var out io.Writer = logf
 	if echo != nil {
