@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nicois/ratchet/internal/gitx"
 )
@@ -21,13 +22,16 @@ type Status struct {
 	MilestoneTitle   string   `json:"milestone_title,omitempty"`
 	Attempt          int      `json:"attempt"`
 	Accepted         int      `json:"accepted"`
+	Activity         Activity `json:"activity"`
 	Notches          []string `json:"notches,omitempty"`
 	EscalationReason string   `json:"escalation_reason,omitempty"`
 	Roadmap          []string `json:"roadmap,omitempty"`
-	Assets           []string `json:"assets,omitempty"`
-	Next             string   `json:"next"`
-	ReviewCommands   []string `json:"review_commands,omitempty"`
-	Files            Files    `json:"files"`
+	// Recent are the last ledger events, oldest first (`ratchet log` has all).
+	Recent         []LedgerEntry `json:"recent,omitempty"`
+	Assets         []string      `json:"assets,omitempty"`
+	Next           string        `json:"next"`
+	ReviewCommands []string      `json:"review_commands,omitempty"`
+	Files          Files         `json:"files"`
 }
 
 type Files struct {
@@ -37,6 +41,7 @@ type Files struct {
 	Resources string `json:"resources"`
 	Assets    string `json:"assets"`
 	Roadmap   string `json:"roadmap"`
+	Spec      string `json:"spec,omitempty"` // the current milestone's spec
 	Ledger    string `json:"ledger"`
 	Logs      string `json:"logs"`
 }
@@ -52,6 +57,16 @@ func (r *Run) Status() Status {
 			Resources: r.P.Resources(), Ledger: r.P.Ledger(), Logs: r.P.Logs(),
 			Assets: r.P.AssetsDoc(), Roadmap: r.P.Roadmap(),
 		},
+	}
+	s.Activity = r.activity()
+	if r.S.Milestone > 0 && nonEmpty(r.P.Spec(r.S.Milestone)) {
+		s.Files.Spec = r.P.Spec(r.S.Milestone)
+	}
+	if es, err := r.Ledger(); err == nil {
+		if len(es) > recentEvents {
+			es = es[len(es)-recentEvents:]
+		}
+		s.Recent = es
 	}
 	for _, l := range strings.Split(readFile(r.P.Roadmap()), "\n") {
 		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
@@ -93,6 +108,32 @@ func (r *Run) Status() Status {
 	return s
 }
 
+const recentEvents = 12
+
+// Ledger returns every ledger event, oldest first.
+func (r *Run) Ledger() ([]LedgerEntry, error) { return readLedger(r.P) }
+
+// FormatEntry renders one ledger event on one line (detail: first line,
+// cut to width runes; width <= 0 keeps it whole).
+func FormatEntry(e LedgerEntry, width int) string {
+	where := ""
+	if e.Milestone > 0 {
+		where = fmt.Sprintf("m%03d a%d", e.Milestone, e.Attempt)
+	}
+	d := firstLine(e.Detail)
+	if width > 0 {
+		d = truncate(d, width)
+	}
+	title := ""
+	if e.Title != "" {
+		title = " \"" + e.Title + "\""
+	}
+	if d != "" {
+		d = ": " + d
+	}
+	return fmt.Sprintf("%s  %-8s  %-12s%s%s", e.Time.Local().Format("01-02 15:04"), where, e.Event, title, d)
+}
+
 // Text renders a status for humans and calling agents.
 func (s Status) Text() string {
 	var b strings.Builder
@@ -102,6 +143,7 @@ func (s Status) Text() string {
 		fmt.Fprintf(&b, "  milestone:  %03d attempt %d %s\n", s.Milestone, s.Attempt, s.MilestoneTitle)
 	}
 	fmt.Fprintf(&b, "  accepted:   %d milestone(s)\n", s.Accepted)
+	b.WriteString("  now:        " + s.Activity.describe(s.Phase) + "\n")
 	fmt.Fprintf(&b, "  workdir:    %s\n", s.Workdir)
 	if s.Git {
 		fmt.Fprintf(&b, "  branch:     %s\n", s.Branch)
@@ -116,6 +158,12 @@ func (s Status) Text() string {
 		b.WriteString("  roadmap (advisory):\n")
 		for _, l := range s.Roadmap {
 			fmt.Fprintf(&b, "    %s\n", l)
+		}
+	}
+	if len(s.Recent) > 0 {
+		b.WriteString("  recent (`ratchet log` for all):\n")
+		for _, e := range s.Recent {
+			fmt.Fprintf(&b, "    %s\n", FormatEntry(e, 100))
 		}
 	}
 	if len(s.Assets) > 0 {
@@ -135,4 +183,31 @@ func (s Status) Text() string {
 	}
 	fmt.Fprintf(&b, "  next:       %s\n", s.Next)
 	return b.String()
+}
+
+func (a Activity) describe(phase Phase) string {
+	if !a.Running {
+		if phase.Stops() || phase == PhaseComplete {
+			return "idle (" + string(phase) + ")"
+		}
+		return "idle: no runner (`ratchet run` to continue)"
+	}
+	out := fmt.Sprintf("runner pid %d", a.PID)
+	switch {
+	case a.Role == "checks":
+		return out + ", running checks"
+	case a.Role == "":
+		return out
+	}
+	out += ", " + a.Role
+	if !a.Since.IsZero() {
+		out += fmt.Sprintf(" for %s", time.Since(a.Since).Round(time.Minute))
+	}
+	if !a.Deadline.IsZero() {
+		out += fmt.Sprintf(" (stops by %s)", a.Deadline.Local().Format("15:04"))
+	}
+	if a.Log != "" {
+		out += "; log " + a.Log
+	}
+	return out
 }

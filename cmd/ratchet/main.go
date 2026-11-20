@@ -42,6 +42,9 @@ Usage:
   ratchet step [-v]
   ratchet status [--json]
   ratchet wait [--json]
+  ratchet log [--json] [-n N] [--milestone N] [--event E,...] [--full]
+                            the run's event history (plans, attempts, checks,
+                            verdicts, blocks), oldest first
   ratchet stop [--now]      stop a running (e.g. detached) run gracefully
   ratchet resume [--note TEXT] [--phase PHASE]
   ratchet abort [--reason TEXT]
@@ -86,6 +89,8 @@ func main() {
 		code, err = cmdStatus(args, false)
 	case "wait":
 		code, err = cmdStatus(args, true)
+	case "log":
+		code, err = cmdLog(args)
 	case "resume":
 		code, err = cmdResume(args)
 	case "stop":
@@ -586,4 +591,63 @@ func phaseCode(p engine.Phase) int {
 		return exitNeedHuman
 	}
 	return exitLimit
+}
+
+func cmdLog(args []string) (int, error) {
+	var c common
+	fs := newFlags("log", &c)
+	fs.BoolVar(&c.json, "json", false, "one JSON object per line")
+	last := fs.Int("n", 0, "only the last N events (after filtering)")
+	milestone := fs.Int("milestone", 0, "only this milestone")
+	events := fs.String("event", "", "only these events, comma-separated (e.g. rejected,blocked)")
+	full := fs.Bool("full", false, "show each event's whole detail, not just its first line")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	es, err := r.Ledger()
+	if err != nil {
+		return exitError, err
+	}
+	want := map[string]bool{}
+	for _, e := range strings.Split(*events, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			want[e] = true
+		}
+	}
+	var out []engine.LedgerEntry
+	for _, e := range es {
+		if *milestone > 0 && e.Milestone != *milestone {
+			continue
+		}
+		if len(want) > 0 && !want[e.Event] {
+			continue
+		}
+		out = append(out, e)
+	}
+	if *last > 0 && len(out) > *last {
+		out = out[len(out)-*last:]
+	}
+	enc := json.NewEncoder(os.Stdout)
+	for _, e := range out {
+		switch {
+		case c.json:
+			if err := enc.Encode(e); err != nil {
+				return exitError, err
+			}
+		case *full:
+			fmt.Println(engine.FormatEntry(engine.LedgerEntry{Time: e.Time, Event: e.Event, Milestone: e.Milestone, Attempt: e.Attempt, Title: e.Title}, 0))
+			if d := strings.TrimSpace(e.Detail); d != "" {
+				for _, l := range strings.Split(d, "\n") {
+					fmt.Println("    " + l)
+				}
+			}
+		default:
+			fmt.Println(engine.FormatEntry(e, 160))
+		}
+	}
+	return exitOK, nil
 }

@@ -29,8 +29,15 @@ ratchet init --goal "Add CSV export to the report command"
 $EDITOR <run dir>/GOAL.md                   # check the assessor's definition of done
 ratchet confirm
 ratchet run                                 # or: ratchet run --detach && ratchet wait
-ratchet status [--json]
+ratchet status [--json]                     # what is running now, recent events, roadmap
+ratchet log [--json] [--event rejected,blocked] [--milestone N] [--full]
 ```
+
+`status` shows the phase, the live agent (role, how long it has run, when it
+will be stopped, its log), the last 12 ledger events, the advisory roadmap,
+assets and accepted notches. `--json` gives the same for agents. `log` is the
+whole event history (`ledger.jsonl`): every plan, attempt, check result,
+verdict, block and escalation, filterable; `--json` emits one object per line.
 
 Add `sandbox: {mode: bwrap}` to your config to confine agents (see below).
 
