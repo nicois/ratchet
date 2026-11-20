@@ -336,3 +336,87 @@ func ParseDirection(text string) (*Direction, error) {
 	}
 	return d, nil
 }
+
+// ConcernItem is one concern a role raised in its CONCERNS.md.
+type ConcernItem struct {
+	Level string // a risk.Levels entry
+	Text  string // the concern and its evidence
+}
+
+var evidenceRE = regexp.MustCompile(`(?i)\bevidence\s*:\s*\S`)
+
+var noneRE = regexp.MustCompile(`(?i)^(?:[-*+]\s*)?\(?\s*none\b`)
+
+var concernRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])\s*\**\s*\[?\s*(low|medium|high|blocker)\s*\]?\s*\**\s*[:\-–—]\s*(\S.*)$`)
+
+// ParseConcerns reads a CONCERNS.md: list items of the form
+// "- <level>: <concern>. Evidence: <...>". A file that only says "none"
+// (or is empty) has no concerns. More than max is an error.
+func ParseConcerns(text string, max int) ([]ConcernItem, error) {
+	var out []ConcernItem
+	var bad []string
+	for _, l := range lines(text) {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "#") || noneRE.MatchString(t) {
+			continue
+		}
+		if m := concernRE.FindStringSubmatch(t); m != nil {
+			out = append(out, ConcernItem{Level: strings.ToLower(m[1]), Text: strings.TrimSpace(m[2])})
+			continue
+		}
+		if listItemRE.MatchString(t) {
+			bad = append(bad, t)
+		}
+	}
+	if len(out) == 0 && len(bad) == 0 {
+		return nil, nil
+	}
+	var errs []string
+	for _, b := range bad {
+		errs = append(errs, fmt.Sprintf("CONCERNS.md item %q must look like `- <%s>: <concern>. Evidence: <...>`", truncateRunes(b, 80), strings.Join(risk.Levels, "|")))
+	}
+	if len(out) > max {
+		errs = append(errs, fmt.Sprintf("CONCERNS.md lists %d concerns; at most %d. Keep only the most important", len(out), max))
+	}
+	for _, c := range out {
+		if !evidenceRE.MatchString(c.Text) {
+			errs = append(errs, fmt.Sprintf("concern %q gives no evidence: add `Evidence: <what you saw, where>`", truncateRunes(c.Text, 80)))
+		}
+	}
+	if len(errs) > 0 {
+		return out, errors.New(strings.Join(errs, "; "))
+	}
+	return out, nil
+}
+
+// ConcernClosure is a direction review's ruling on one open concern.
+type ConcernClosure struct {
+	Addressed bool
+	Note      string
+}
+
+var concernReviewRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])?\s*\**\s*C(\d+)\s*\**\s*[:\-–—]\s*\**\s*(addressed|open)\b\**\s*[:\-–—,.]?\s*(.*)$`)
+
+// ParseConcernReview reads a direction review's "## Concerns reviewed"
+// section: lines "- C<n>: addressed|open - <why>".
+func ParseConcernReview(text string) map[int]ConcernClosure {
+	out := map[int]ConcernClosure{}
+	for _, l := range lines(Section(text, "Concerns reviewed")) {
+		m := concernReviewRE.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		var id int
+		fmt.Sscanf(m[1], "%d", &id)
+		out[id] = ConcernClosure{Addressed: strings.EqualFold(m[2], "addressed"), Note: strings.TrimSpace(m[3])}
+	}
+	return out
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}

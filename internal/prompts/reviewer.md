@@ -34,6 +34,18 @@ VERDICT: <accept|reject|continue>
 ## Remaining
 <only for continue: the exact remaining steps>
 ```
+
+## Optional: {{.OutConcerns}}
+Your verdict judges this milestone. If you noticed a risk the verdict cannot express, write it to {{.OutConcerns}}, at most {{.MaxConcerns}}, one per line:
+```
+- <low|medium|high|blocker>: <the concern>. Evidence: <what you saw, where>
+```
+For example: checks that pass but would also pass on wrong output; a result resting on an assumption nobody has verified; a deliverable that contradicts something established earlier; a finding that undermines the goal's premise. Do not restate your reason for rejecting.
+- low: a minor inefficiency or a loose end worth knowing about.
+- medium: likely to waste some milestones or mislead later work if nobody acts.
+- high: puts the goal itself at risk; a human would probably want to know.
+- blocker: no meaningful progress is possible without a human.
+Most concerns are low or medium. Ratchet stops the run for a human only at "{{.RiskThreshold}}" or above, and a stalled run whose operator is away costs far more than a wasted milestone, so do not inflate. Writing no concerns is normal.
 {{if .Feedback}}
 ## Your previous review was rejected by ratchet
 {{.Feedback}}

@@ -33,6 +33,8 @@ type Run struct {
 	// Verbose, if set, receives harness command lines, live agent output
 	// and check results.
 	Verbose io.Writer
+	// raised are concerns raised during the current Step.
+	raised []Concern
 }
 
 // ErrStopped is returned by Loop when the run reaches a phase needing a human
@@ -352,6 +354,7 @@ func (r *Run) stopReason() string {
 // Step performs one phase transition.
 func (r *Run) Step(ctx context.Context) error {
 	var err error
+	r.raised = nil
 	switch r.S.Phase {
 	case PhaseAssess:
 		err = r.stepAssess(ctx)
@@ -379,8 +382,9 @@ func (r *Run) Step(ctx context.Context) error {
 		if eerr := r.escalate(err.Error()); eerr != nil {
 			return errors.Join(err, eerr)
 		}
+		return nil
 	}
-	return nil
+	return r.escalateOnConcerns()
 }
 
 func (r *Run) echoChecks(label string, rs []CheckResult) {
@@ -432,7 +436,9 @@ type promptData struct {
 	// Direction reviews. The planner gets the pending verdict; the direction
 	// role gets the coarse run summary.
 	DirectionFile, DirectionVerdict, DirectionRisk, DirectionInstruction string
-	OutDirection, RiskThreshold                                          string
+	OutDirection, RiskThreshold, OutConcerns                             string
+	OpenConcerns                                                         []string
+	MaxConcerns                                                          int
 	Milestones                                                           []string
 	Delivered                                                            string
 	DirectionEvery, DirectionN                                           int
@@ -505,6 +511,9 @@ func (r *Run) baseData() promptData {
 		MaxDeliverables: r.Cfg.Limits.MaxDeliverables,
 		RoadmapFile:     r.P.Roadmap(),
 		RoadmapMaxItems: roadmapMaxItems,
+		OpenConcerns:    concernLines(r.openConcerns()),
+		MaxConcerns:     maxConcerns,
+		RiskThreshold:   r.EscalateAt(),
 	}
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
@@ -535,6 +544,7 @@ const (
 	outEscalate  = "ESCALATE.md"
 	outRoadmap   = "ROADMAP.md"
 	outDirection = "DIRECTION.md"
+	outConcerns  = "CONCERNS.md"
 )
 
 // roadmapMaxItems caps the planner's advisory roadmap: step 1 is the
@@ -585,6 +595,7 @@ func (r *Run) prepareOutKeep(role string, d *promptData, seed map[string]string,
 	d.OutBlocked, d.OutEscalate = filepath.Join(dir, outBlocked), filepath.Join(dir, outEscalate)
 	d.OutRoadmap = filepath.Join(dir, outRoadmap)
 	d.OutDirection = filepath.Join(dir, outDirection)
+	d.OutConcerns = filepath.Join(dir, outConcerns)
 	return dir, nil
 }
 
@@ -848,6 +859,9 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		if err := spec.ValidateState(readFile(filepath.Join(out, outState)), r.Cfg.Limits.MaxStateLines); err != nil {
 			errs = append(errs, err.Error())
 		}
+		if err := validateConcerns(out); err != nil {
+			errs = append(errs, err.Error())
+		}
 		if nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate)) {
 			parsed = nil
 		} else {
@@ -881,6 +895,9 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	}
 	r.S.PlansSinceDirection++
 	r.S.DirectionPending = false
+	if err := r.raiseConcerns(config.RolePlanner, out); err != nil {
+		return err
+	}
 	dst := map[string]string{outState: r.P.StateDoc()}
 	// Keep only a valid roadmap: when the planner declares done or escalates
 	// it is not required to write one, and the last good one must survive.
@@ -1075,6 +1092,9 @@ func (r *Run) stepReview(ctx context.Context) error {
 	out, err := r.invokeValidated(ctx, config.RoleReviewer, r.P.Prompt(n, a, config.RoleReviewer), d, nil, func(out string) error {
 		var err error
 		rev, err = spec.ParseReview(readFile(filepath.Join(out, outReview)))
+		if cerr := validateConcerns(out); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
 		return err
 	})
 	if ctx.Err() != nil {
@@ -1082,6 +1102,9 @@ func (r *Run) stepReview(ctx context.Context) error {
 	}
 	if err == nil {
 		if cerr := collect(out, map[string]string{outReview: r.P.Review(n, a)}); cerr != nil {
+			return cerr
+		}
+		if cerr := r.raiseConcerns(config.RoleReviewer, out); cerr != nil {
 			return cerr
 		}
 	}

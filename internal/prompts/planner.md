@@ -19,6 +19,9 @@ Assets built by earlier runs of this repository (reusable): {{.CatalogFile}}
 {{end}}
 {{if .Notice}}## Notice from ratchet
 {{.Notice}}
+{{end}}{{if .OpenConcerns}}## Open concerns (raised by earlier planners and reviewers)
+{{range .OpenConcerns}}- {{.}}
+{{end}}Take them into account. They are closed by the periodic direction review, not by you.
 {{end}}{{if .DirectionVerdict}}## Direction review (a fresh-eyes check of the whole run)
 A separate reviewer stepped back from the detail and judged the run's overall direction: {{.DirectionVerdict}}, risk {{.DirectionRisk}}. Full review: {{.DirectionFile}}
 {{if .DirectionInstruction}}Its instruction:
@@ -99,6 +102,17 @@ Unchanged because: <why the latest outcome confirms the previous roadmap>
 ...
 ```
 At most {{.RoadmapMaxItems}} one-line steps. Step 1 must be the milestone you just specified; the rest are rough. When recent outcomes contradict the previous roadmap, drop or reorder its steps - do not keep a plan the evidence has overtaken. (Skip this step only when you write {{.OutDone}} or {{.OutEscalate}}.)
+
+Optional, D. If something outside your control puts the goal at risk but does not stop you planning, write it to {{.OutConcerns}}, at most {{.MaxConcerns}}, one per line:
+```
+- <low|medium|high|blocker>: <the concern>. Evidence: <what you saw, where>
+```
+For example: a Definition-of-done item that cannot be checked; an ambiguity in the goal you had to guess around; an environment limit. Not doubts about your own plan (put those in the roadmap), and not needs that stop you (that is {{.OutEscalate}}).
+- low: a minor inefficiency or a loose end worth knowing about.
+- medium: likely to waste some milestones or mislead later work if nobody acts.
+- high: puts the goal itself at risk; a human would probably want to know.
+- blocker: no meaningful progress is possible without a human.
+Most concerns are low or medium. Ratchet stops the run for a human only at "{{.RiskThreshold}}" or above, and a stalled run whose operator is away costs far more than a wasted milestone, so do not inflate. Writing no concerns is normal.
 
 {{if .Feedback}}## Your previous attempt was rejected by ratchet
 {{.Feedback}}

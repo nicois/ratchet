@@ -135,3 +135,31 @@ func TestParseDirection(t *testing.T) {
 		t.Fatalf("want risk and instruction errors, got %v", err)
 	}
 }
+
+func TestParseConcerns(t *testing.T) {
+	cs, err := ParseConcerns("# Concerns\n- **medium**: weak check. Evidence: checks.md\n1. [low] - loose end. evidence: notes.md\n", 2)
+	if err != nil || len(cs) != 2 || cs[0].Level != "medium" || cs[1].Level != "low" || cs[1].Text != "loose end. evidence: notes.md" {
+		t.Fatalf("%+v %v", cs, err)
+	}
+	for _, none := range []string{"", "- none\n", "None.\n", "(none)\n"} {
+		if cs, err := ParseConcerns(none, 2); err != nil || len(cs) != 0 {
+			t.Errorf("%q: %+v %v", none, cs, err)
+		}
+	}
+	if _, err := ParseConcerns("- urgent: x. Evidence: y\n", 2); err == nil {
+		t.Error("bad level accepted")
+	}
+	if _, err := ParseConcerns("- low: no evidence here\n", 2); err == nil || !strings.Contains(err.Error(), "Evidence") {
+		t.Errorf("missing evidence: %v", err)
+	}
+	if _, err := ParseConcerns("- low: a. Evidence: x\n- low: b. Evidence: x\n- low: c. Evidence: x\n", 2); err == nil {
+		t.Error("over the cap accepted")
+	}
+}
+
+func TestParseConcernReview(t *testing.T) {
+	got := ParseConcernReview("VERDICT: on_track\n## Concerns reviewed\n- C1: addressed - moot now\n- **C12**: open — still true\nC3 addressed\n")
+	if len(got) != 2 || !got[1].Addressed || got[1].Note != "moot now" || got[12].Addressed || got[12].Note != "still true" {
+		t.Fatalf("%+v", got)
+	}
+}

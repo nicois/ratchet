@@ -21,7 +21,10 @@ Every milestone so far (outcome and time only):
 {{.Delivered}}
 ```
 {{end}}
-Open a delivered file only to test a specific claim in the state file. Do not read notes, logs or transcripts end to end: that detail is what you are protecting the run from.
+{{if .OpenConcerns}}Open concerns raised by planners and reviewers (they see more detail than you; weigh them, do not re-investigate them):
+{{range .OpenConcerns}}- {{.}}
+{{end}}
+{{end}}Open a delivered file only to test a specific claim in the state file. Do not read notes, logs or transcripts end to end: that detail is what you are protecting the run from.
 
 ## Judge two things
 1. Internal: do the accepted deliverables support what the state file claims is established? Flag claims nothing delivered backs up.
@@ -47,7 +50,11 @@ RISK: <low|medium|high|blocker>
 
 ## Instruction
 <redirect only: ONE concrete instruction for the next planner, e.g. "Stop the handler hunt; next milestone writes REPORT.md sections a-c from what is established, marking the rest unknown". Omit this section when on track.>
-```
+{{if .OpenConcerns}}
+## Concerns reviewed
+<one line per open concern: `- C<n>: addressed - <why>` if it no longer threatens the goal (resolved, overtaken, or folded into your instruction), else `- C<n>: open - <why>`>
+{{end}}```
+Weigh the open concerns in your risk rating: you rate the run as a whole, so a concern you leave open still counts.
 
 {{if .Feedback}}## Your previous attempt was rejected by ratchet
 {{.Feedback}}

@@ -116,6 +116,24 @@ ratchet threshold [low|medium|high|blocker|never]   # show/change when reviews s
 ratchet step-back                                   # review before the next planning round
 ```
 
+### Concerns
+
+Reviewers and planners may also flag risks their normal output cannot
+express, in an optional `CONCERNS.md` (at most 2, each with a level and an
+`Evidence:`). Examples are an accept whose checks are weak, a result resting
+on an unverified assumption, or a definition-of-done item that cannot be
+checked. Each becomes an open concern in `<run>/concerns.json`:
+
+- it is shown in `ratchet status`, logged as a `concern` event, and listed to
+  later planners;
+- it stays open until a direction review rules it `addressed`;
+- the same threshold applies, so a concern at or above it stops the run. This
+  happens after the step's own verdict is applied, so resuming carries on
+  from there.
+
+The planner's `ESCALATE.md`, for needs that stop it planning at all, is
+unchanged.
+
 A review that fails or produces unusable output is logged (`direction-failed`)
 and planning continues. Reviews are kept in `<run>/direction/NNN.md`. The role
 runs rarely, so it is a good place for a stronger model (`roles.direction.extra_args`).

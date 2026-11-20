@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -63,7 +64,11 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	var parsed *spec.Direction
 	out, err := r.invokeValidated(ctx, config.RoleDirection, r.P.DirectionPrompt(n), d, nil, func(out string) error {
 		var perr error
-		parsed, perr = spec.ParseDirection(readFile(filepath.Join(out, outDirection)))
+		text := readFile(filepath.Join(out, outDirection))
+		parsed, perr = spec.ParseDirection(text)
+		if len(d.OpenConcerns) > 0 && spec.Section(text, "Concerns reviewed") == "" {
+			perr = errors.Join(perr, errors.New("there are open concerns but section \"## Concerns reviewed\" is missing: give one line per concern, `- C<n>: addressed|open - <why>`"))
+		}
 		return perr
 	})
 	if ctx.Err() != nil {
@@ -89,6 +94,9 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	}
 	rec.Escalated = risk.Reaches(parsed.Risk, threshold)
 	r.S.Direction, r.S.DirectionReviews = rec, n
+	if err := r.closeConcerns(n, spec.ParseConcernReview(readFile(src))); err != nil {
+		return err
+	}
 	r.S.DirectionPending = parsed.Verdict == spec.Redirect || parsed.Instruction != ""
 
 	detail := fmt.Sprintf("%s, risk %s (stops at %s)", parsed.Verdict, parsed.Risk, threshold)

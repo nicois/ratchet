@@ -26,12 +26,14 @@ type Status struct {
 	// Direction is the latest direction review; Threshold the risk at which
 	// one stops the run; DirectionDueIn the planning rounds until the next
 	// (0 = due now, -1 = disabled).
-	Direction        *DirectionRecord `json:"direction,omitempty"`
-	Threshold        string           `json:"escalate_at"`
-	DirectionDueIn   int              `json:"direction_due_in"`
-	Notches          []string         `json:"notches,omitempty"`
-	EscalationReason string           `json:"escalation_reason,omitempty"`
-	Roadmap          []string         `json:"roadmap,omitempty"`
+	Direction      *DirectionRecord `json:"direction,omitempty"`
+	Threshold      string           `json:"escalate_at"`
+	DirectionDueIn int              `json:"direction_due_in"`
+	// Concerns are those still open (all of them: files.concerns).
+	Concerns         []Concern `json:"open_concerns,omitempty"`
+	Notches          []string  `json:"notches,omitempty"`
+	EscalationReason string    `json:"escalation_reason,omitempty"`
+	Roadmap          []string  `json:"roadmap,omitempty"`
 	// Recent are the last ledger events, oldest first (`ratchet log` has all).
 	Recent         []LedgerEntry `json:"recent,omitempty"`
 	Assets         []string      `json:"assets,omitempty"`
@@ -48,6 +50,7 @@ type Files struct {
 	Assets    string `json:"assets"`
 	Roadmap   string `json:"roadmap"`
 	Spec      string `json:"spec,omitempty"` // the current milestone's spec
+	Concerns  string `json:"concerns"`
 	Ledger    string `json:"ledger"`
 	Logs      string `json:"logs"`
 }
@@ -66,6 +69,7 @@ func (r *Run) Status() Status {
 	}
 	s.Activity = r.activity()
 	s.Direction, s.Threshold, s.DirectionDueIn = r.S.Direction, r.EscalateAt(), r.DirectionDueIn()
+	s.Concerns, s.Files.Concerns = r.openConcerns(), r.P.Concerns()
 	if LoadSettings(r.P).DirectionRequested {
 		s.DirectionDueIn = 0
 	}
@@ -167,6 +171,12 @@ func (s Status) Text() string {
 	b.WriteString("  direction:  " + s.directionLine() + "\n")
 	if d := s.Direction; d != nil && d.Instruction != "" {
 		fmt.Fprintf(&b, "              instruction: %s\n", truncate(oneLine(d.Instruction), 200))
+	}
+	if len(s.Concerns) > 0 {
+		b.WriteString("  concerns (open, closed by direction reviews):\n")
+		for _, c := range s.Concerns {
+			fmt.Fprintf(&b, "    %s\n", truncate(oneLine(c.Line()), 200))
+		}
 	}
 	if len(s.Roadmap) > 0 {
 		b.WriteString("  roadmap (advisory):\n")

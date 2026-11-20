@@ -38,6 +38,9 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
+  if [ "$mode" = concern ] && [ "$RATCHET_MILESTONE" = 1 ]; then
+    printf -- '- low: the goal does not say whether hello.txt may have a trailing newline. Evidence: GOAL.md\n' > "$od/CONCERNS.md"
+  fi
   if [ "$mode" = badroadmap ] && ! grep -q 'ROADMAP.md must contain' "$RATCHET_PROMPT_FILE"; then
     printf '# Roadmap\n\n1. just do it\n' > "$od/ROADMAP.md"
   else
@@ -188,6 +191,16 @@ R
   printf '## Done\n- wrote hello.txt\n## Remaining\nnothing\n' > "$out"
   ;;
 reviewer)
+  case $mode in
+  concern) printf -- '- medium: the check passes for any file whose only line is hi. Evidence: checks.md\n' > "$od/CONCERNS.md" ;;
+  blockerconcern) printf -- '- blocker: hello.txt contradicts the goal premise. Evidence: GOAL.md\n' > "$od/CONCERNS.md" ;;
+  badconcern)
+    if grep -q 'CONCERNS.md item' "$RATCHET_PROMPT_FILE"; then
+      printf -- '- low: fixed format. Evidence: none needed\n' > "$od/CONCERNS.md"
+    else
+      printf -- '- this is not a valid concern\n' > "$od/CONCERNS.md"
+    fi ;;
+  esac
   if [ "$mode" = reject ] || [ "$mode" = toobig ]; then
     printf 'VERDICT: reject\n\n## Reason\nNot good enough.\n\n## Dead end\nwriting the file directly was judged wrong\n' > "$out"
   else
@@ -198,6 +211,7 @@ direction)
   case $mode in
   redirect) printf 'VERDICT: redirect\nRISK: medium\n\n## Coverage\n- hello.txt contains hi: in progress - 1 milestone\n\n## Assessment\nDrifting from the goal.\n\n## Instruction\nFOCUS-ON-HELLO: deliver hello.txt next.\n' > "$out" ;;
   baddirection) echo "looks fine to me" > "$out" ;;
+  concern) printf 'VERDICT: on_track\nRISK: low\n\n## Coverage\n- hello.txt contains hi: done\n\n## Assessment\nFine.\n\n## Concerns reviewed\n- C1: addressed - trailing newline is irrelevant to grep -qx\n- C2: open - the check is still weak\n' > "$out" ;;
   *) printf 'VERDICT: on_track\nRISK: low\n\n## Coverage\n- hello.txt contains hi: in progress\n\n## Assessment\nFine.\n' > "$out" ;;
   esac
   ;;
