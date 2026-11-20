@@ -26,20 +26,25 @@ const (
 // cannot express. Concerns stay open until a direction review or the
 // curator closes them; one at or above the run's threshold stops the run.
 type Concern struct {
-	ID        int       `json:"id"`
-	Role      string    `json:"role"`
-	Milestone int       `json:"milestone"`
-	Attempt   int       `json:"attempt"`
-	Level     string    `json:"level"`
-	Text      string    `json:"text"`
-	Raised    time.Time `json:"raised"`
-	Status    string    `json:"status"`
-	ClosedBy  string    `json:"closed_by,omitempty"` // e.g. "direction review 2", "curator 1"
-	Note      string    `json:"note,omitempty"`      // the review's reason
+	ID          int       `json:"id"`
+	Role        string    `json:"role"`
+	Milestone   int       `json:"milestone"`
+	Attempt     int       `json:"attempt"`
+	Level       string    `json:"level"`
+	Disposition string    `json:"disposition,omitempty"` // low concerns only: fix-now|fix-if-touched|note-only
+	Text        string    `json:"text"`
+	Raised      time.Time `json:"raised"`
+	Status      string    `json:"status"`
+	ClosedBy    string    `json:"closed_by,omitempty"` // e.g. "direction review 2", "curator 1"
+	Note        string    `json:"note,omitempty"`      // the review's reason
 }
 
 func (c Concern) Line() string {
-	return fmt.Sprintf("C%d [%s] (%s, m%03d): %s", c.ID, c.Level, c.Role, c.Milestone, c.Text)
+	tag := c.Level
+	if c.Disposition != "" {
+		tag += " " + c.Disposition
+	}
+	return fmt.Sprintf("C%d [%s] (%s, m%03d): %s", c.ID, tag, c.Role, c.Milestone, c.Text)
 }
 
 func (p Paths) Concerns() string { return filepath.Join(p.Dir, "concerns.json") }
@@ -109,7 +114,7 @@ func (r *Run) raiseConcerns(role, out string) error {
 	}
 	for _, it := range items {
 		c := Concern{ID: next, Role: role, Milestone: r.S.Milestone, Attempt: r.S.Attempt,
-			Level: it.Level, Text: it.Text, Raised: time.Now().UTC(), Status: ConcernOpen}
+			Level: it.Level, Disposition: it.Disposition, Text: it.Text, Raised: time.Now().UTC(), Status: ConcernOpen}
 		next++
 		cs = append(cs, c)
 		r.raised = append(r.raised, c)

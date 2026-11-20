@@ -42,13 +42,18 @@ If you are unwilling to do all or part of this task, or conflicted about it, do 
 ## Optional: {{.OutConcerns}}
 Your verdict judges this milestone. If you noticed a risk the verdict cannot express, write it to {{.OutConcerns}}, at most {{.MaxConcerns}}, one per line:
 ```
-- <low|medium|high|blocker>: <the concern>. Evidence: <what you saw, where>
+- <low|medium|high|blocker> [(fix-now|fix-if-touched|note-only), low only]: <the concern>. Evidence: <what you saw, where>
 ```
 For example: checks that pass but would also pass on wrong output; a result resting on an assumption nobody has verified; a deliverable that contradicts something established earlier; a finding that undermines the goal's premise. Do not restate your reason for rejecting.
-- low: a minor inefficiency or a loose end worth knowing about.
+- low: a minor inefficiency or a loose end worth knowing about (a nit).
 - medium: likely to waste some milestones or mislead later work if nobody acts.
 - high: puts the goal itself at risk; a human would probably want to know.
 - blocker: no meaningful progress is possible without a human.
+Tag every **low** concern with how it should be handled, so unfixed nits do not calcify into precedents yet trivia does not generate churn:
+- (fix-now): a **mechanical** defect (a typo, wrong arithmetic, a stray committed file, a wrong byte count) living in a **persistent artifact** later work reads (notes, a disasm/report file). One correct answer, no run-level judgement. The planner will batch these in.
+- (fix-if-touched): worth correcting, but only when a milestone edits that file anyway; not worth a visit of its own.
+- (note-only): the fix would need **judgement** — adding a probe, a check, or an assumption. Here the flag itself is the right resting state; correcting it is how complications and precedents creep in. Also use this for a nit in a throwaway (a scratch file, a probe's internal comment).
+When unsure, prefer (note-only): ratchet never fixes a nit on its own; only the planner acts, and the default is to leave it flagged.
 Most concerns are low or medium. Ratchet stops the run for a human only at "{{.RiskThreshold}}" or above, and a stalled run whose operator is away costs far more than a wasted milestone, so do not inflate. Writing no concerns is normal.
 {{if .Feedback}}
 ## Your previous review was rejected by ratchet

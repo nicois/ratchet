@@ -21,7 +21,10 @@ Assets built by earlier runs of this repository (reusable): {{.CatalogFile}}
 {{.Notice}}
 {{end}}{{if .OpenConcerns}}## Open concerns (raised by earlier planners and reviewers)
 {{range .OpenConcerns}}- {{.}}
-{{end}}Take them into account. They are closed by the periodic reviews, not by you.
+{{end}}Take them into account. They are closed by the periodic reviews, not by you. A low concern may carry a disposition in its tag, naming what to do with that nit:
+- `fix-now`: a mechanical defect in a persistent artifact. Correct it before it misleads later work. Prefer folding the fix into this milestone when it already touches that file; if several `fix-now` nits have piled up in files this milestone will not touch, spend one small, tightly-scoped milestone clearing them together (name it as such in the roadmap). Do not let a one-line correction grow into a rewrite.
+- `fix-if-touched`: correct it only if this milestone's deliverable edits that file anyway; otherwise leave it.
+- `note-only` (and any untagged low concern): leave it flagged. Fixing it would need judgement you should not spend here, and a needless change is its own risk.
 {{end}}{{if .Hygiene}}## Clean-ups requested by the curator
 {{range .Hygiene}}- {{.}}
 {{end}}Fold them into this milestone if it touches those files; otherwise put them on the roadmap.

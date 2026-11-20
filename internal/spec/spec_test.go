@@ -155,6 +155,22 @@ func TestParseConcerns(t *testing.T) {
 	if _, err := ParseConcerns("- low: a. Evidence: x\n- low: b. Evidence: x\n- low: c. Evidence: x\n", 2); err == nil {
 		t.Error("over the cap accepted")
 	}
+	// Dispositions: parsed for a low concern, each keyword, in any bracket form.
+	dc, err := ParseConcerns("- low (fix-now): typo. Evidence: notes.md\n- [low] (note-only) - loose end. Evidence: x\n", 2)
+	if err != nil || len(dc) != 2 || dc[0].Disposition != "fix-now" || dc[0].Text != "typo. Evidence: notes.md" || dc[1].Disposition != "note-only" {
+		t.Fatalf("disposition parse: %+v %v", dc, err)
+	}
+	if _, err := ParseConcerns("- low (fix-if-touched): x. Evidence: y\n", 2); err != nil {
+		t.Errorf("fix-if-touched rejected: %v", err)
+	}
+	// An untagged low concern is allowed (defaults to note-only semantics).
+	if u, err := ParseConcerns("- low: x. Evidence: y\n", 2); err != nil || u[0].Disposition != "" {
+		t.Errorf("untagged low: %+v %v", u, err)
+	}
+	// A disposition on a non-low concern is an error.
+	if _, err := ParseConcerns("- medium (fix-now): x. Evidence: y\n", 2); err == nil || !strings.Contains(err.Error(), "only to a low") {
+		t.Errorf("disposition on medium accepted: %v", err)
+	}
 }
 
 func TestParseConcernReview(t *testing.T) {

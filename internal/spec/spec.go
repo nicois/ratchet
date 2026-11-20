@@ -343,15 +343,24 @@ func ParseDirection(text string) (*Direction, error) {
 
 // ConcernItem is one concern a role raised in its CONCERNS.md.
 type ConcernItem struct {
-	Level string // a risk.Levels entry
-	Text  string // the concern and its evidence
+	Level       string // a risk.Levels entry
+	Disposition string // for a low concern only: fix-now|fix-if-touched|note-only (empty = note-only)
+	Text        string // the concern and its evidence
 }
+
+// Dispositions are how a reviewer marks what should happen to a low concern
+// (a nit). Only the planner acts on them; ratchet never fixes a nit itself.
+const (
+	DispFixNow       = "fix-now"        // mechanical, in a persistent artifact: batch into the next spec
+	DispFixIfTouched = "fix-if-touched" // fix only if a milestone edits that file anyway
+	DispNoteOnly     = "note-only"      // tracking only; leave it flagged
+)
 
 var evidenceRE = regexp.MustCompile(`(?i)\bevidence\s*:\s*\S`)
 
 var noneRE = regexp.MustCompile(`(?i)^(?:[-*+]\s*)?\(?\s*none\b`)
 
-var concernRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])\s*\**\s*\[?\s*(low|medium|high|blocker)\s*\]?\s*\**\s*[:\-–—]\s*(\S.*)$`)
+var concernRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])\s*\**\s*\[?\s*(low|medium|high|blocker)\s*\]?\s*(?:\(\s*(fix-now|fix-if-touched|note-only)\s*\))?\s*\**\s*[:\-–—]\s*(\S.*)$`)
 
 // ParseConcerns reads a CONCERNS.md: list items of the form
 // "- <level>: <concern>. Evidence: <...>". A file that only says "none"
@@ -365,7 +374,7 @@ func ParseConcerns(text string, max int) ([]ConcernItem, error) {
 			continue
 		}
 		if m := concernRE.FindStringSubmatch(t); m != nil {
-			out = append(out, ConcernItem{Level: strings.ToLower(m[1]), Text: strings.TrimSpace(m[2])})
+			out = append(out, ConcernItem{Level: strings.ToLower(m[1]), Disposition: strings.ToLower(m[2]), Text: strings.TrimSpace(m[3])})
 			continue
 		}
 		if listItemRE.MatchString(t) {
@@ -385,6 +394,9 @@ func ParseConcerns(text string, max int) ([]ConcernItem, error) {
 	for _, c := range out {
 		if !evidenceRE.MatchString(c.Text) {
 			errs = append(errs, fmt.Sprintf("concern %q gives no evidence: add `Evidence: <what you saw, where>`", truncateRunes(c.Text, 80)))
+		}
+		if c.Disposition != "" && c.Level != "low" {
+			errs = append(errs, fmt.Sprintf("concern %q carries a (%s) disposition, but dispositions apply only to a low concern", truncateRunes(c.Text, 80), c.Disposition))
 		}
 	}
 	if len(errs) > 0 {

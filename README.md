@@ -220,6 +220,13 @@ checked. Each becomes an open concern in `<run>/concerns.json`:
 
 - it is shown in `ratchet status`, logged as a `concern` event, and listed to
   later planners;
+- a **low** concern (a nit) also carries a disposition — `fix-now` (a
+  mechanical defect in a persistent artifact), `fix-if-touched`, or
+  `note-only` (the default). Ratchet never fixes a nit itself; the planner
+  reads the disposition and decides: `fix-now` nits are folded into a milestone
+  that touches the file or batched into one small fixup milestone, `note-only`
+  nits are left flagged. This keeps mechanical defects from calcifying into
+  precedents while judgement-call nits do not generate churn;
 - it stays open until a direction review rules it `addressed` or the curator
   closes it;
 - the same threshold applies, so a concern at or above it stops the run. This
