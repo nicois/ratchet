@@ -21,6 +21,7 @@ import (
 	"github.com/nicois/ratchet/internal/engine"
 	"github.com/nicois/ratchet/internal/gitx"
 	"github.com/nicois/ratchet/internal/harness"
+	"github.com/nicois/ratchet/internal/risk"
 )
 
 var version = "dev"
@@ -47,6 +48,10 @@ Usage:
                             verdicts, blocks), oldest first
   ratchet stop [--now]      stop a running (e.g. detached) run gracefully
   ratchet resume [--note TEXT] [--phase PHASE]
+  ratchet threshold [low|medium|high|blocker|never]
+                            show or set the risk at which a direction review
+                            stops this run for a human (takes effect live)
+  ratchet step-back         ask for a direction review before the next plan
   ratchet abort [--reason TEXT]
   ratchet assets [list|rebuild]
                             list the run's assets and the shared catalog, or
@@ -91,6 +96,10 @@ func main() {
 		code, err = cmdStatus(args, true)
 	case "log":
 		code, err = cmdLog(args)
+	case "threshold":
+		code, err = cmdThreshold(args)
+	case "step-back":
+		code, err = cmdStepBack(args)
 	case "resume":
 		code, err = cmdResume(args)
 	case "stop":
@@ -649,5 +658,51 @@ func cmdLog(args []string) (int, error) {
 			fmt.Println(engine.FormatEntry(e, 160))
 		}
 	}
+	return exitOK, nil
+}
+
+func cmdThreshold(args []string) (int, error) {
+	var c common
+	fs := newFlags("threshold", &c)
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	switch fs.NArg() {
+	case 0:
+	case 1:
+		level := strings.ToLower(fs.Arg(0))
+		if err := risk.ValidThreshold(level); err != nil {
+			return exitError, err
+		}
+		if err := engine.UpdateSettings(r.P, func(s *engine.Settings) { s.EscalateAt = level }); err != nil {
+			return exitError, err
+		}
+	default:
+		return exitError, errors.New("usage: ratchet threshold [low|medium|high|blocker|never]")
+	}
+	fmt.Printf("direction reviews stop this run at risk: %s (config default: %s)\n", r.EscalateAt(), r.Cfg.Limits.DirectionEscalateAt)
+	return exitOK, nil
+}
+
+// cmdStepBack only writes the run's settings file, so it works (without the
+// run lock) while a runner is live.
+func cmdStepBack(args []string) (int, error) {
+	var c common
+	fs := newFlags("step-back", &c)
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	if err := engine.UpdateSettings(r.P, func(s *engine.Settings) { s.DirectionRequested = true }); err != nil {
+		return exitError, err
+	}
+	fmt.Println("a direction review will run before the next planning round")
 	return exitOK, nil
 }

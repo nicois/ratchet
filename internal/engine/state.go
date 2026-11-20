@@ -78,6 +78,14 @@ type State struct {
 	EscalationReason     string `json:"escalation_reason,omitempty"`
 	ResumePhase          Phase  `json:"resume_phase,omitempty"`
 
+	// Direction reviews: planning rounds since the last one, how many have
+	// run, the latest result, and whether the next planner still has to
+	// see it.
+	PlansSinceDirection int              `json:"plans_since_direction,omitempty"`
+	DirectionReviews    int              `json:"direction_reviews,omitempty"`
+	Direction           *DirectionRecord `json:"direction,omitempty"`
+	DirectionPending    bool             `json:"direction_pending,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -85,16 +93,24 @@ type State struct {
 // Layout of a run directory.
 type Paths struct{ Dir string }
 
-func (p Paths) State() string        { return filepath.Join(p.Dir, "state.json") }
-func (p Paths) Lock() string         { return filepath.Join(p.Dir, "lock") }
-func (p Paths) Pid() string          { return filepath.Join(p.Dir, "runner.pid") }
-func (p Paths) Ledger() string       { return filepath.Join(p.Dir, "ledger.jsonl") }
-func (p Paths) Goal() string         { return filepath.Join(p.Dir, "GOAL.md") }
-func (p Paths) GoalLocked() string   { return filepath.Join(p.Dir, ".GOAL.confirmed.md") }
-func (p Paths) Resources() string    { return filepath.Join(p.Dir, "RESOURCES.md") }
-func (p Paths) StateDoc() string     { return filepath.Join(p.Dir, "STATE.md") }
-func (p Paths) DeadEnds() string     { return filepath.Join(p.Dir, "DEAD_ENDS.md") }
-func (p Paths) Roadmap() string      { return filepath.Join(p.Dir, "ROADMAP.md") }
+func (p Paths) State() string      { return filepath.Join(p.Dir, "state.json") }
+func (p Paths) Lock() string       { return filepath.Join(p.Dir, "lock") }
+func (p Paths) Pid() string        { return filepath.Join(p.Dir, "runner.pid") }
+func (p Paths) Ledger() string     { return filepath.Join(p.Dir, "ledger.jsonl") }
+func (p Paths) Goal() string       { return filepath.Join(p.Dir, "GOAL.md") }
+func (p Paths) GoalLocked() string { return filepath.Join(p.Dir, ".GOAL.confirmed.md") }
+func (p Paths) Resources() string  { return filepath.Join(p.Dir, "RESOURCES.md") }
+func (p Paths) StateDoc() string   { return filepath.Join(p.Dir, "STATE.md") }
+func (p Paths) DeadEnds() string   { return filepath.Join(p.Dir, "DEAD_ENDS.md") }
+func (p Paths) Roadmap() string    { return filepath.Join(p.Dir, "ROADMAP.md") }
+func (p Paths) Direction() string  { return filepath.Join(p.Dir, "DIRECTION.md") }
+func (p Paths) Settings() string   { return filepath.Join(p.Dir, "settings.json") }
+func (p Paths) DirectionHistory(n int) string {
+	return filepath.Join(p.Dir, "direction", fmt.Sprintf("%03d.md", n))
+}
+func (p Paths) DirectionPrompt(n int) string {
+	return filepath.Join(p.Dir, "direction", fmt.Sprintf("prompt-%03d.md", n))
+}
 func (p Paths) Done() string         { return filepath.Join(p.Dir, "DONE.md") }
 func (p Paths) GoalChecks() string   { return filepath.Join(p.Dir, "goal-checks.md") }
 func (p Paths) Logs() string         { return filepath.Join(p.Dir, "logs") }
@@ -281,4 +297,44 @@ func slugify(s string) string {
 		out = "run"
 	}
 	return out
+}
+
+// DirectionRecord is the latest direction review's outcome.
+type DirectionRecord struct {
+	N           int       `json:"n"`
+	At          time.Time `json:"at"`
+	Verdict     string    `json:"verdict"`
+	Risk        string    `json:"risk"`
+	Threshold   string    `json:"threshold"` // in force when it was made
+	Escalated   bool      `json:"escalated,omitempty"`
+	Instruction string    `json:"instruction,omitempty"`
+	File        string    `json:"file"`
+}
+
+// Settings are run-level knobs a human may change while the run is live
+// (written by the CLI, read fresh by the runner each time).
+type Settings struct {
+	// EscalateAt overrides limits.direction_escalate_at for this run.
+	EscalateAt string `json:"direction_escalate_at,omitempty"`
+	// DirectionRequested asks for a direction review at the next planning round.
+	DirectionRequested bool `json:"direction_requested,omitempty"`
+}
+
+func LoadSettings(p Paths) Settings {
+	var s Settings
+	if b, err := os.ReadFile(p.Settings()); err == nil {
+		_ = json.Unmarshal(b, &s)
+	}
+	return s
+}
+
+// UpdateSettings applies f to the stored settings (read-modify-write).
+func UpdateSettings(p Paths, f func(*Settings)) error {
+	s := LoadSettings(p)
+	f(&s)
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(p.Settings(), append(b, '\n'))
 }

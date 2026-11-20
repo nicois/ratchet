@@ -194,4 +194,11 @@ reviewer)
     printf 'VERDICT: accept\n\n## Reason\nhello.txt is correct.\n' > "$out"
   fi
   ;;
+direction)
+  case $mode in
+  redirect) printf 'VERDICT: redirect\nRISK: medium\n\n## Coverage\n- hello.txt contains hi: in progress - 1 milestone\n\n## Assessment\nDrifting from the goal.\n\n## Instruction\nFOCUS-ON-HELLO: deliver hello.txt next.\n' > "$out" ;;
+  baddirection) echo "looks fine to me" > "$out" ;;
+  *) printf 'VERDICT: on_track\nRISK: low\n\n## Coverage\n- hello.txt contains hi: in progress\n\n## Assessment\nFine.\n' > "$out" ;;
+  esac
+  ;;
 esac

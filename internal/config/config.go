@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nicois/ratchet/internal/risk"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,9 +23,11 @@ const (
 	RolePlanner  = "planner"
 	RoleWorker   = "worker"
 	RoleReviewer = "reviewer"
+	// RoleDirection periodically steps back and reviews the run's direction.
+	RoleDirection = "direction"
 )
 
-var AllRoles = []string{RoleAssessor, RolePlanner, RoleWorker, RoleReviewer}
+var AllRoles = []string{RoleAssessor, RolePlanner, RoleWorker, RoleReviewer, RoleDirection}
 
 // ExtraArgsMarker, as a whole element of a command template, expands to the
 // role's extra_args (zero or more elements).
@@ -90,6 +93,21 @@ type Limits struct {
 	MaxFileBytes          int64    `yaml:"max_file_bytes"`          // files above this in a code change are flagged
 	MaxConsecutiveBlocked int      `yaml:"max_consecutive_blocked"` // blocked attempts with no acceptance before escalating
 	MaxDeliverables       int      `yaml:"max_deliverables"`        // list items allowed under a spec's ## Deliverable
+	// DirectionEvery is how many planning rounds pass between direction
+	// reviews (a fresh-eyes check of the whole run); 0 disables them.
+	DirectionEvery *int `yaml:"direction_every,omitempty"`
+	// DirectionEscalateAt is the lowest risk a direction review must rate
+	// for ratchet to stop for a human: low|medium|high|blocker|never.
+	// A run's own setting (`ratchet threshold`) overrides it.
+	DirectionEscalateAt string `yaml:"direction_escalate_at,omitempty"`
+}
+
+// DirectionInterval is DirectionEvery with its default applied.
+func (l Limits) DirectionInterval() int {
+	if l.DirectionEvery == nil {
+		return 5
+	}
+	return *l.DirectionEvery
 }
 
 // Sandbox modes.
@@ -170,6 +188,7 @@ func Default() *Config {
 			MaxFileBytes:          1 << 20,
 			MaxConsecutiveBlocked: 3,
 			MaxDeliverables:       3,
+			DirectionEscalateAt:   "blocker",
 		},
 	}
 }
@@ -182,9 +201,10 @@ var readOnlyTools = []string{"read", "grep", "glob", "write", "edit"}
 
 // defaultTools is used when a role sets no tools; nil = harness defaults.
 var defaultTools = map[string][]string{
-	RoleAssessor: readOnlyTools,
-	RolePlanner:  readOnlyTools,
-	RoleReviewer: readOnlyTools,
+	RoleAssessor:  readOnlyTools,
+	RolePlanner:   readOnlyTools,
+	RoleReviewer:  readOnlyTools,
+	RoleDirection: readOnlyTools,
 }
 
 // ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
@@ -202,10 +222,11 @@ func (c *Config) ArgsFor(role string) []string {
 }
 
 var defaultMaxTime = map[string]time.Duration{
-	RoleAssessor: 15 * time.Minute,
-	RolePlanner:  10 * time.Minute,
-	RoleWorker:   30 * time.Minute,
-	RoleReviewer: 10 * time.Minute,
+	RoleAssessor:  15 * time.Minute,
+	RolePlanner:   10 * time.Minute,
+	RoleWorker:    30 * time.Minute,
+	RoleReviewer:  10 * time.Minute,
+	RoleDirection: 10 * time.Minute,
 }
 
 // Paths returns candidate config files in load order. Missing files are skipped.
@@ -318,6 +339,12 @@ func (c *Config) merge(b []byte) error {
 	setInt(&c.Limits.MaxStateLines, l.MaxStateLines)
 	setInt(&c.Limits.MaxConsecutiveBlocked, l.MaxConsecutiveBlocked)
 	setInt(&c.Limits.MaxDeliverables, l.MaxDeliverables)
+	if l.DirectionEvery != nil {
+		c.Limits.DirectionEvery = l.DirectionEvery
+	}
+	if l.DirectionEscalateAt != "" {
+		c.Limits.DirectionEscalateAt = l.DirectionEscalateAt
+	}
 	if l.CheckTimeout.Duration != 0 {
 		c.Limits.CheckTimeout = l.CheckTimeout
 	}
@@ -352,6 +379,10 @@ func ExpandHome(p string) string {
 }
 
 func (c *Config) fill() {
+	if c.Limits.DirectionEvery == nil {
+		n := c.Limits.DirectionInterval()
+		c.Limits.DirectionEvery = &n
+	}
 	c.PromptsDir = ExpandHome(c.PromptsDir)
 	c.WorktreeRoot = ExpandHome(c.WorktreeRoot)
 	for _, name := range AllRoles {
@@ -380,6 +411,12 @@ func (c *Config) validate() error {
 	}
 	if len(c.Harness.Command) == 0 {
 		return errors.New("harness.command is empty")
+	}
+	if err := risk.ValidThreshold(c.Limits.DirectionEscalateAt); err != nil {
+		return fmt.Errorf("limits.direction_escalate_at %w", err)
+	}
+	if c.Limits.DirectionInterval() < 0 {
+		return errors.New("limits.direction_every must be >= 0")
 	}
 	return nil
 }

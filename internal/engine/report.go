@@ -10,22 +10,28 @@ import (
 
 // Status is the machine-readable summary printed by `status --json`.
 type Status struct {
-	ID               string   `json:"id"`
-	Phase            Phase    `json:"phase"`
-	RunDir           string   `json:"run_dir"`
-	Workdir          string   `json:"workdir"`
-	Git              bool     `json:"git"`
-	Branch           string   `json:"branch,omitempty"`
-	BaseCommit       string   `json:"base_commit,omitempty"`
-	Notch            string   `json:"notch,omitempty"`
-	Milestone        int      `json:"milestone"`
-	MilestoneTitle   string   `json:"milestone_title,omitempty"`
-	Attempt          int      `json:"attempt"`
-	Accepted         int      `json:"accepted"`
-	Activity         Activity `json:"activity"`
-	Notches          []string `json:"notches,omitempty"`
-	EscalationReason string   `json:"escalation_reason,omitempty"`
-	Roadmap          []string `json:"roadmap,omitempty"`
+	ID             string   `json:"id"`
+	Phase          Phase    `json:"phase"`
+	RunDir         string   `json:"run_dir"`
+	Workdir        string   `json:"workdir"`
+	Git            bool     `json:"git"`
+	Branch         string   `json:"branch,omitempty"`
+	BaseCommit     string   `json:"base_commit,omitempty"`
+	Notch          string   `json:"notch,omitempty"`
+	Milestone      int      `json:"milestone"`
+	MilestoneTitle string   `json:"milestone_title,omitempty"`
+	Attempt        int      `json:"attempt"`
+	Accepted       int      `json:"accepted"`
+	Activity       Activity `json:"activity"`
+	// Direction is the latest direction review; Threshold the risk at which
+	// one stops the run; DirectionDueIn the planning rounds until the next
+	// (0 = due now, -1 = disabled).
+	Direction        *DirectionRecord `json:"direction,omitempty"`
+	Threshold        string           `json:"escalate_at"`
+	DirectionDueIn   int              `json:"direction_due_in"`
+	Notches          []string         `json:"notches,omitempty"`
+	EscalationReason string           `json:"escalation_reason,omitempty"`
+	Roadmap          []string         `json:"roadmap,omitempty"`
 	// Recent are the last ledger events, oldest first (`ratchet log` has all).
 	Recent         []LedgerEntry `json:"recent,omitempty"`
 	Assets         []string      `json:"assets,omitempty"`
@@ -59,6 +65,10 @@ func (r *Run) Status() Status {
 		},
 	}
 	s.Activity = r.activity()
+	s.Direction, s.Threshold, s.DirectionDueIn = r.S.Direction, r.EscalateAt(), r.DirectionDueIn()
+	if LoadSettings(r.P).DirectionRequested {
+		s.DirectionDueIn = 0
+	}
 	if r.S.Milestone > 0 && nonEmpty(r.P.Spec(r.S.Milestone)) {
 		s.Files.Spec = r.P.Spec(r.S.Milestone)
 	}
@@ -154,6 +164,10 @@ func (s Status) Text() string {
 	if s.EscalationReason != "" {
 		fmt.Fprintf(&b, "  escalated:  %s\n", s.EscalationReason)
 	}
+	b.WriteString("  direction:  " + s.directionLine() + "\n")
+	if d := s.Direction; d != nil && d.Instruction != "" {
+		fmt.Fprintf(&b, "              instruction: %s\n", truncate(oneLine(d.Instruction), 200))
+	}
 	if len(s.Roadmap) > 0 {
 		b.WriteString("  roadmap (advisory):\n")
 		for _, l := range s.Roadmap {
@@ -210,4 +224,27 @@ func (a Activity) describe(phase Phase) string {
 		out += "; log " + a.Log
 	}
 	return out
+}
+
+func (s Status) directionLine() string {
+	var b strings.Builder
+	if d := s.Direction; d != nil {
+		fmt.Fprintf(&b, "review %d at %s: %s, risk %s", d.N, d.At.Local().Format("01-02 15:04"), d.Verdict, d.Risk)
+		if d.Escalated {
+			b.WriteString(" (stopped the run)")
+		}
+		b.WriteString("; ")
+	} else {
+		b.WriteString("no review yet; ")
+	}
+	switch {
+	case s.DirectionDueIn < 0:
+		b.WriteString("scheduled reviews off")
+	case s.DirectionDueIn == 0:
+		b.WriteString("next review due now")
+	default:
+		fmt.Fprintf(&b, "next in %d planning round(s)", s.DirectionDueIn)
+	}
+	fmt.Fprintf(&b, "; stops at risk %s", s.Threshold)
+	return b.String()
 }

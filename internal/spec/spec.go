@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/nicois/ratchet/internal/risk"
 	"regexp"
 	"strings"
 )
@@ -270,4 +271,68 @@ func lines(text string) []string {
 		out = append(out, sc.Text())
 	}
 	return out
+}
+
+// Direction verdicts.
+const (
+	OnTrack  = "on_track"
+	Redirect = "redirect"
+)
+
+// Direction is a parsed DIRECTION.md: a fresh-eyes review of the run.
+type Direction struct {
+	Verdict     string // on_track | redirect
+	Risk        string // a risk.Levels entry
+	Coverage    string
+	Assessment  string
+	Instruction string // redirect only
+}
+
+var (
+	directionVerdictRE = regexp.MustCompile(`(?i)^\s*\**\s*VERDICT\s*\**\s*:\s*\**\s*` + "`?" + `(on[_ -]track|redirect)\b`)
+	directionRiskRE    = regexp.MustCompile(`(?i)^\s*\**\s*RISK\s*\**\s*:\s*\**\s*` + "`?" + `([a-z]+)`)
+)
+
+// ParseDirection extracts a direction review's verdict, risk and sections.
+func ParseDirection(text string) (*Direction, error) {
+	d := &Direction{}
+	for _, line := range lines(text) {
+		if d.Verdict == "" {
+			if m := directionVerdictRE.FindStringSubmatch(line); m != nil {
+				d.Verdict = OnTrack
+				if strings.EqualFold(m[1], Redirect) {
+					d.Verdict = Redirect
+				}
+			}
+		}
+		if d.Risk == "" {
+			if m := directionRiskRE.FindStringSubmatch(line); m != nil {
+				d.Risk = strings.ToLower(m[1])
+			}
+		}
+	}
+	secs := sections(text)
+	d.Coverage = strings.TrimSpace(secs["coverage"])
+	d.Assessment = strings.TrimSpace(secs["assessment"])
+	d.Instruction = strings.TrimSpace(secs["instruction"])
+	var errs []string
+	if d.Verdict == "" {
+		errs = append(errs, "missing line `VERDICT: on_track|redirect`")
+	}
+	if risk.Rank(d.Risk) < 0 {
+		errs = append(errs, fmt.Sprintf("missing or invalid line `RISK: %s`", strings.Join(risk.Levels, "|")))
+	}
+	if d.Coverage == "" {
+		errs = append(errs, "missing or empty section \"## Coverage\"")
+	}
+	if d.Assessment == "" {
+		errs = append(errs, "missing or empty section \"## Assessment\"")
+	}
+	if d.Verdict == Redirect && d.Instruction == "" {
+		errs = append(errs, "verdict is redirect but section \"## Instruction\" is missing or empty")
+	}
+	if len(errs) > 0 {
+		return d, errors.New(strings.Join(errs, "; "))
+	}
+	return d, nil
 }

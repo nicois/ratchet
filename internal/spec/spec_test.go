@@ -121,3 +121,17 @@ func TestValidateRoadmap(t *testing.T) {
 		t.Fatalf("too many steps not caught: %v", err)
 	}
 }
+
+func TestParseDirection(t *testing.T) {
+	d, err := ParseDirection("**VERDICT:** redirect\nRISK: `Medium`\n\n## Coverage\n- a: done\n\n## Assessment\nDrifting.\n\n## Instruction\nWrite the report.\n")
+	if err != nil || d.Verdict != Redirect || d.Risk != "medium" || d.Instruction != "Write the report." {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if d, err := ParseDirection("VERDICT: on-track\nRISK: low\n## Coverage\nx\n## Assessment\ny\n"); err != nil || d.Verdict != OnTrack {
+		t.Fatalf("on-track spelling: %+v %v", d, err)
+	}
+	_, err = ParseDirection("VERDICT: redirect\nRISK: urgent\n## Coverage\nx\n## Assessment\ny\n")
+	if err == nil || !strings.Contains(err.Error(), "RISK") || !strings.Contains(err.Error(), "Instruction") {
+		t.Fatalf("want risk and instruction errors, got %v", err)
+	}
+}

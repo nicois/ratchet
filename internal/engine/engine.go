@@ -311,7 +311,7 @@ func (r *Run) Loop(ctx, drain context.Context, maxIter int, deadline time.Time) 
 		if r.S.Phase.Stops() {
 			return &Stopped{Phase: r.S.Phase, Reason: r.stopReason()}
 		}
-		if r.S.Phase == PhasePlan {
+		if r.S.Phase == PhasePlan && !r.directionDue() {
 			if plans >= maxIter {
 				return &Stopped{Phase: r.S.Phase, Reason: fmt.Sprintf("iteration limit (%d) reached", maxIter), Limit: true}
 			}
@@ -356,7 +356,11 @@ func (r *Run) Step(ctx context.Context) error {
 	case PhaseAssess:
 		err = r.stepAssess(ctx)
 	case PhasePlan:
-		err = r.stepPlan(ctx)
+		if r.directionDue() {
+			err = r.stepDirection(ctx)
+		} else {
+			err = r.stepPlan(ctx)
+		}
 	case PhaseWork:
 		err = r.stepWork(ctx)
 	case PhaseCheck:
@@ -425,10 +429,17 @@ func (r *Run) rollbackInflight() {
 
 // promptData is what role prompt templates can reference.
 type promptData struct {
-	GoalFile, ResourcesFile, StateFile, DeadEndsFile, DoneFile string
-	Workdir, RunDir                                            string
-	SpecFile, HandoffFile, ChecksFile, DiffFile, ReviewFile    string
-	PrevHandoffFile, PrevReviewFile                            string
+	// Direction reviews. The planner gets the pending verdict; the direction
+	// role gets the coarse run summary.
+	DirectionFile, DirectionVerdict, DirectionRisk, DirectionInstruction string
+	OutDirection, RiskThreshold                                          string
+	Milestones                                                           []string
+	Delivered                                                            string
+	DirectionEvery, DirectionN                                           int
+	GoalFile, ResourcesFile, StateFile, DeadEndsFile, DoneFile           string
+	Workdir, RunDir                                                      string
+	SpecFile, HandoffFile, ChecksFile, DiffFile, ReviewFile              string
+	PrevHandoffFile, PrevReviewFile                                      string
 	// Output paths: the only files a role writes, all inside its OutDir.
 	OutDir, OutGoal, OutResources, OutState, OutSpec, OutDone, OutHandoff, OutReview string
 	MilestoneLabel                                                                   string
@@ -467,7 +478,7 @@ func (r *Run) fsNote(role string) string {
 		}
 	case config.RoleAssessor, config.RolePlanner:
 		b.WriteString("Writable: your output directory only; the working directory is read-only to you. The acceptance checks you write will run later in a fresh private /tmp against the working directory, so a check must depend only on files in the working directory - never on anything in /tmp, the home directory, or a tool at a /tmp path.\n")
-	case config.RoleReviewer:
+	case config.RoleReviewer, config.RoleDirection:
 		b.WriteString("Writable: your output directory only.\n")
 	}
 	return b.String()
@@ -498,6 +509,12 @@ func (r *Run) baseData() promptData {
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
 	}
+	if dr := r.S.Direction; dr != nil {
+		d.DirectionFile = dr.File
+		if r.S.DirectionPending {
+			d.DirectionVerdict, d.DirectionRisk, d.DirectionInstruction = dr.Verdict, dr.Risk, dr.Instruction
+		}
+	}
 	if r.S.PrevAttempt > 0 {
 		d.PrevHandoffFile = r.P.Handoff(n, r.S.PrevAttempt)
 		d.PrevReviewFile = r.P.Review(n, r.S.PrevAttempt)
@@ -517,6 +534,7 @@ const (
 	outBlocked   = "BLOCKED.md"
 	outEscalate  = "ESCALATE.md"
 	outRoadmap   = "ROADMAP.md"
+	outDirection = "DIRECTION.md"
 )
 
 // roadmapMaxItems caps the planner's advisory roadmap: step 1 is the
@@ -525,10 +543,11 @@ const roadmapMaxItems = 8
 
 // primaryOutput is the file a role must produce (exported to the harness).
 var primaryOutput = map[string]string{
-	config.RoleAssessor: outResources,
-	config.RolePlanner:  outSpec,
-	config.RoleWorker:   outHandoff,
-	config.RoleReviewer: outReview,
+	config.RoleAssessor:  outResources,
+	config.RolePlanner:   outSpec,
+	config.RoleWorker:    outHandoff,
+	config.RoleReviewer:  outReview,
+	config.RoleDirection: outDirection,
 }
 
 // prepareOut creates a fresh OutDir for role, seeds it with copies of files
@@ -565,6 +584,7 @@ func (r *Run) prepareOutKeep(role string, d *promptData, seed map[string]string,
 	d.OutRecipe, d.OutPurpose = filepath.Join(dir, outRecipe), filepath.Join(dir, outPurpose)
 	d.OutBlocked, d.OutEscalate = filepath.Join(dir, outBlocked), filepath.Join(dir, outEscalate)
 	d.OutRoadmap = filepath.Join(dir, outRoadmap)
+	d.OutDirection = filepath.Join(dir, outDirection)
 	return dir, nil
 }
 
@@ -859,6 +879,8 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.S.PlansSinceDirection++
+	r.S.DirectionPending = false
 	dst := map[string]string{outState: r.P.StateDoc()}
 	// Keep only a valid roadmap: when the planner declares done or escalates
 	// it is not required to write one, and the last good one must survive.

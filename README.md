@@ -85,6 +85,41 @@ If only a human can meet a need (approval for a large download, credentials,
 installing software outside the sandbox), the planner writes `ESCALATE.md` and
 ratchet stops (exit 2) with that text; `ratchet resume --note "..."` continues.
 
+## Direction reviews: stepping back with fresh eyes
+
+Each milestone is reviewed against its own spec, but a run can still drift:
+several milestones chasing one lead, the deliverable the goal asks for pushed
+ever later. Every `direction_every` planning rounds (default 5), before
+planning, a **direction** agent reviews the run from a distance. It gets the
+goal and its definition of done, STATE.md, the roadmap, one line per
+milestone (title, outcome, attempts, time spent) and a file-level summary of
+what has been delivered. It does not get notes, logs or transcripts, because
+the detail is what it guards against.
+
+It writes `DIRECTION.md`:
+- `VERDICT: on_track | redirect`;
+- the **risk** of carrying on without a human (`low | medium | high | blocker`);
+- the coverage of each definition-of-done item;
+- an assessment;
+- for a redirect, one instruction for the next planner. The planner's roadmap
+  must say how it responded.
+
+**Ratchet, not the agent, decides whether to stop.** It escalates only when
+the rated risk reaches the run's threshold (`limits.direction_escalate_at`,
+default `blocker`). Below that, the review is recorded and shown in
+`ratchet status` and `ratchet log --event direction`, and the run carries on,
+so a run whose operator is asleep keeps going at the cost of, at worst, a
+wasted milestone. While the run is live:
+
+```
+ratchet threshold [low|medium|high|blocker|never]   # show/change when reviews stop this run
+ratchet step-back                                   # review before the next planning round
+```
+
+A review that fails or produces unusable output is logged (`direction-failed`)
+and planning continues. Reviews are kept in `<run>/direction/NNN.md`. The role
+runs rarely, so it is a good place for a stronger model (`roles.direction.extra_args`).
+
 ## Assets: reusable tools and data, under the same contract
 
 Things a run needs repeatedly but that are not deliverables (a cross-disassembler,
@@ -214,6 +249,8 @@ limits:
   max_continuations: 1
   max_consecutive_abandon: 2
   max_consecutive_blocked: 3  # blocked attempts with no acceptance before escalating
+  direction_every: 5          # planning rounds between direction reviews; 0 = off
+  direction_escalate_at: blocker  # risk at which a direction review stops the run
   max_deliverables: 3         # list items allowed under a spec's ## Deliverable
   max_state_lines: 80
   check_timeout: 10m
