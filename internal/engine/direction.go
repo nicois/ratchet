@@ -74,6 +74,8 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err() // interrupted: the review reruns next time
 	}
+	var dec *Declined
+	declined := errors.As(err, &dec)
 	// Done (usable or not): restart the count, drop any manual request, and
 	// have the curator tidy up before the next plan.
 	r.S.PlansSinceDirection = 0
@@ -81,6 +83,9 @@ func (r *Run) stepDirection(ctx context.Context) error {
 		r.S.CuratePending = true
 	}
 	_ = UpdateSettings(r.P, func(s *Settings) { s.DirectionRequested = false })
+	if declined {
+		return err
+	}
 	if err != nil {
 		r.ledger("direction-failed", "the direction review produced no usable verdict; planning continues: "+err.Error())
 		return r.save()
@@ -154,7 +159,7 @@ func (r *Run) milestoneSummary() []string {
 			}
 		case "worked":
 			m.attempts++
-		case "accepted", "rejected", "respec", "abandoned", "blocked", "continued", "escalated", "complete", "done-refuted":
+		case "accepted", "rejected", "respec", "declined", "abandoned", "blocked", "continued", "escalated", "complete", "done-refuted":
 			m.outcome = e.Event
 		}
 	}

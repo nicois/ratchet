@@ -56,6 +56,9 @@ RISK: <low|medium|high|blocker>
 {{end}}```
 Weigh the open concerns in your risk rating: you rate the run as a whole, so a concern you leave open still counts.
 
+## If you are not willing to do this
+If you are unwilling to do all or part of this task, or conflicted about it, do not do a reduced or weakened version. Write {{.OutDeclined}} with `## What` (the part you will not do) and `## Why`, then stop. Declining is respected: ratchet stops the run for a human and holds nothing against you. A quietly watered-down result is worse than a clear refusal.
+
 {{if .Feedback}}## Your previous attempt was rejected by ratchet
 {{.Feedback}}
 Fix exactly these problems.

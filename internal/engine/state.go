@@ -80,6 +80,8 @@ type State struct {
 	// ResumeReplans makes a plain `resume` re-plan instead of returning to
 	// ResumePhase (set when retrying the in-flight spec would be pointless).
 	ResumeReplans bool `json:"resume_replans,omitempty"`
+	// Declined marks a stop caused by an agent's refusal.
+	Declined bool `json:"declined,omitempty"`
 
 	// Direction reviews: planning rounds since the last one, how many have
 	// run, the latest result, and whether the next planner still has to

@@ -69,6 +69,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `logs/` | ratchet | harness output per role invocation |
 | `curation/NNN/` | ratchet | each curation pass: the curator's report and the files as they were before it |
 | `consult/` | ratchet | the briefings `ratchet consult` gave |
+| `declined/` | ratchet | each `DECLINED.md` an agent wrote |
 | `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for humans diagnosing what it did. Under bwrap, agents cannot read other agents' transcripts: they get only the handoff documents |
 
 ## Blocked workers and planner escalation
@@ -95,6 +96,35 @@ back to the planner with the reviewer's diagnosis, instead of being retried
 as-is. No dead end is recorded (the approach did not fail). A respec counts
 towards `max_consecutive_abandon`, so a planner that keeps writing broken
 specs still reaches a human.
+
+## Declining
+
+Every role is told that if it is unwilling to do all or part of its task, or
+conflicted about it, it should say so rather than do a reduced or weakened
+version: it writes `DECLINED.md` (`## What` it will not do, `## Why`) and
+stops. A quietly watered-down result is worse than a clear refusal.
+
+A decline is respected and never worked around. Ratchet:
+- records no dead end or rejection;
+- discards a declining worker's changes;
+- keeps the file in `<run>/declined/` and logs a `declined` event;
+- **always stops the run for a human**, whatever the risk threshold.
+
+Re-planning automatically would cut the work into smaller pieces until some
+agent complied. The human decides whether the work is in scope. `ratchet resume --note
+"..."` re-plans, and the planner is told about the refusal and must not
+re-plan the declined work in another form unless the note says it is in scope.
+A narrower goal needs a new run. A refusal is never sent back as a format
+error.
+
+Legitimate work that models are cautious about (security research on your own
+systems, analysing firmware you own) goes better when the agents know the
+context. The assessor records what you stated about ownership, authorization
+and purpose in an optional `## Context` section of GOAL.md, which every role
+reads; it never invents any. Review it before `ratchet confirm`.
+
+The reviewer is also told to reject work that quietly leaves out or weakens
+part of the spec while presenting itself as complete.
 
 ## When the run stops: `ratchet consult`
 

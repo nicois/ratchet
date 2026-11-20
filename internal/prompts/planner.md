@@ -32,6 +32,9 @@ A separate reviewer stepped back from the detail and judged the run's overall di
 
 Follow it unless the documents above show it is mistaken. It sees less detail than you on purpose; that distance is what lets it notice drift you cannot.{{end}} Your roadmap's `Revised because:` line must say how you responded to this review.
 {{end}}
+## If you are not willing to do this
+If you are unwilling to do all or part of this task, or conflicted about it, do not do a reduced or weakened version. Write {{.OutDeclined}} with `## What` (the part you will not do) and `## Why`, then stop. Declining is respected: ratchet stops the run for a human and holds nothing against you. A quietly watered-down result is worse than a clear refusal.
+
 ## Time and scope
 You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Skim the documents above, then write your three files (A, B, C below) by the halfway point; refine them if time remains.
 

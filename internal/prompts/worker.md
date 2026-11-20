@@ -44,6 +44,9 @@ Then write {{.OutBlocked}} and exit:
 ```
 Your changes are discarded, nothing counts against you, and ratchet will arrange the prerequisite and give this work out again.
 
+## If you are not willing to do this
+If you are unwilling to do all or part of this task, or conflicted about it, do not do a reduced or weakened version. Write {{.OutDeclined}} with `## What` (the part you will not do) and `## Why`, then stop. Declining is respected: ratchet stops the run for a human and holds nothing against you. A quietly watered-down result is worse than a clear refusal.
+
 ## Rules
 - Stay inside the spec. Anything listed under "Out of scope" is forbidden, and keep changes within its "Allowed paths".
 - Never put tools, downloads or large generated data in the working directory, and never keep anything for later outside it. If you need to, you are blocked (see above).

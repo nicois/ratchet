@@ -65,6 +65,9 @@ func (r *Run) stepCurate(ctx context.Context) error {
 	}
 	r.S.CuratePending = false
 	_ = UpdateSettings(r.P, func(s *Settings) { s.CurateRequested = false })
+	if dec := (*Declined)(nil); errors.As(err, &dec) {
+		return err
+	}
 	if err != nil {
 		r.ledger("curate-failed", "the curator produced no usable output; nothing was changed and planning continues: "+err.Error())
 		return r.save()

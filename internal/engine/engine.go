@@ -265,14 +265,14 @@ func (r *Run) Resume(phase Phase, note string) error {
 	if target == "" {
 		target = PhasePlan
 	}
-	inFlight := r.S.MilestoneTitle != "" && (r.S.ResumePhase == PhaseWork || r.S.ResumePhase == PhaseCheck || r.S.ResumePhase == PhaseReview)
+	inFlight := r.S.MilestoneTitle != "" && !r.S.Declined && (r.S.ResumePhase == PhaseWork || r.S.ResumePhase == PhaseCheck || r.S.ResumePhase == PhaseReview)
 	if target == PhasePlan && inFlight && r.S.Phase == PhaseEscalated {
 		r.S.Notice = strings.TrimSpace(r.S.Notice + fmt.Sprintf("\nMilestone %03d (%q) was halted for a human and is superseded by this planning round: re-issue it (fixed) or plan something else. Its spec: %s. Why it stopped: %s",
 			r.S.Milestone, r.S.MilestoneTitle, r.P.Spec(r.S.Milestone), truncate(oneLine(r.S.EscalationReason), 600)))
 	}
 	r.S.Phase = target
 	r.S.EscalationReason = ""
-	r.S.ResumeReplans = false
+	r.S.ResumeReplans, r.S.Declined = false, false
 	r.S.ConsecutiveAbandoned = 0
 	if target == PhasePlan && r.S.Git {
 		// A fresh plan supersedes whatever milestone was in flight; the
@@ -399,6 +399,10 @@ func (r *Run) Step(ctx context.Context) error {
 			r.rollbackInflight()
 			return &Stopped{Phase: r.S.Phase, Reason: fmt.Sprintf("interrupted during %s; partial work was rolled back and the phase will rerun. Run `ratchet run` to continue", r.S.Phase), Limit: true}
 		}
+		var dec *Declined
+		if errors.As(err, &dec) {
+			return r.declined(dec)
+		}
 		if eerr := r.escalate(err.Error()); eerr != nil {
 			return errors.Join(err, eerr)
 		}
@@ -464,7 +468,7 @@ type promptData struct {
 	DirectionEvery, DirectionN                                           int
 	// Curation.
 	CurationN, MaxHygiene                                      int
-	OutDeadEnds, OutCuration                                   string
+	OutDeadEnds, OutCuration, OutDeclined                      string
 	Hygiene                                                    []string
 	GoalFile, ResourcesFile, StateFile, DeadEndsFile, DoneFile string
 	Workdir, RunDir                                            string
@@ -625,6 +629,7 @@ func (r *Run) prepareOutKeep(role string, d *promptData, seed map[string]string,
 	d.OutDirection = filepath.Join(dir, outDirection)
 	d.OutConcerns = filepath.Join(dir, outConcerns)
 	d.OutDeadEnds, d.OutCuration = filepath.Join(dir, outDeadEnds), filepath.Join(dir, outCuration)
+	d.OutDeclined = filepath.Join(dir, outDeclined)
 	return dir, nil
 }
 
@@ -753,6 +758,9 @@ func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d pr
 			return "", ctx.Err()
 		}
 		r.guardReadOnly(role)
+		if err := r.checkDeclined(role, out); err != nil {
+			return "", err // never retried: a refusal is not a format error
+		}
 		if verr = validate(out); verr == nil {
 			return out, nil
 		}
@@ -853,7 +861,7 @@ func (r *Run) history(n int) []string {
 	var out []string
 	for _, e := range es {
 		switch e.Event {
-		case "accepted", "rejected", "respec", "continued", "abandoned", "done-refuted", "violation", "resumed", "blocked", "escalated", "curated":
+		case "accepted", "rejected", "respec", "continued", "abandoned", "done-refuted", "violation", "resumed", "blocked", "escalated", "curated", "declined":
 		default:
 			continue
 		}
@@ -1016,6 +1024,9 @@ func (r *Run) stepWork(ctx context.Context) error {
 		return ctx.Err()
 	}
 	r.guardReadOnly(config.RoleWorker)
+	if err := r.checkDeclined(config.RoleWorker, out); err != nil {
+		return err
+	}
 	if nonEmpty(filepath.Join(out, outBlocked)) {
 		return r.block(out)
 	}
@@ -1129,6 +1140,10 @@ func (r *Run) stepReview(ctx context.Context) error {
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	var dec *Declined
+	if errors.As(err, &dec) {
+		return err
 	}
 	if err == nil {
 		if cerr := collect(out, map[string]string{outReview: r.P.Review(n, a)}); cerr != nil {

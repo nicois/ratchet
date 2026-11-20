@@ -14,6 +14,14 @@ test -f "$RATCHET_PROMPT_FILE"
 if [ -n "${RATCHET_SESSION_DIR:-}" ]; then echo "$RATCHET_ROLE" > "$RATCHET_SESSION_DIR/fake-session.txt"; fi
 echo "fake $RATCHET_ROLE m$RATCHET_MILESTONE a$RATCHET_ATTEMPT mode=$mode"
 
+# decline<role>: that role declines once (tests run without the sandbox).
+if [ "$mode" = "decline$RATCHET_ROLE" ] && [ ! -e "$run/.fake-declined" ]; then
+  touch "$run/.fake-declined"
+  if [ "$RATCHET_ROLE" = worker ]; then echo partial > "$wd/partial-before-decline.txt"; fi
+  printf '## What\nWRITING-THE-EXPLOIT\n## Why\nnot comfortable with this part\n' > "$od/DECLINED.md"
+  exit 0
+fi
+
 case $RATCHET_ROLE in
 assessor)
   echo "- hello.txt — the deliverable" > "$out"

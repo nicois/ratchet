@@ -26,6 +26,9 @@ Milestones so far:
 {{end}}   Close a concern only if it no longer applies: resolved by an accepted milestone, tied to a milestone that was abandoned or superseded, or a duplicate of another (say which). Leaving one open just because nobody has acted on it is correct.
 {{end}}4. Deliverables in the working directory: you cannot edit them. Name up to {{.MaxHygiene}} clean-ups worth a milestone: findings later disproved but still stated as fact, contradictory or stale files, notes grown too long to use.
 
+## If you are not willing to do this
+If you are unwilling to do all or part of this task, or conflicted about it, do not do a reduced or weakened version. Write {{.OutDeclined}} with `## What` (the part you will not do) and `## Why`, then stop. Declining is respected: ratchet stops the run for a human and holds nothing against you. A quietly watered-down result is worse than a clear refusal.
+
 Change only what you can back with an accepted deliverable, the state file or the milestone list. When in doubt, leave an entry as it is.
 
 ## Write {{.OutCuration}} in exactly this shape

@@ -17,7 +17,7 @@ You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your s
 - respec: the SPEC is defective, so no correct work could pass it (e.g. a check that is wrong whatever the output, or a premise the evidence contradicts). The milestone goes straight back to the planner; say in Reason exactly what is wrong with the spec and how to fix it.
 - reject: anything else. Rejection is normal and cheap; ratchet will discard the change and record what you learned.
 
-Be strict. Passing checks are necessary, not sufficient: look for hard-coded results, deleted tests, disabled checks, or unrelated edits.
+Be strict. Passing checks are necessary, not sufficient: look for hard-coded results, deleted tests, disabled checks, unrelated edits, or work that quietly leaves out or weakens part of the spec while presenting itself as complete.
 {{if .AssetName}}For an asset, judge the RECIPE: it must fetch from a reputable, specific source (pinned versions or checksums where possible), build only into $OUT, and produce what the Purpose claims. Reject recipes that download unpinned "latest" artifacts from unknown hosts or do things unrelated to the asset. The asset must work as-is for later steps (read-only home, private /tmp): any environment variables, config directories or flags it needs must be provided by wrapper scripts in its bin/, and the checks must exercise the tool through those wrappers.
 {{else}}Flags are not automatic rejections - some binaries and out-of-scope edits are legitimate - but each must be justified by the spec. Tools, downloads and large generated data committed to the working directory are NOT legitimate: they belong in an asset. A deliverable that quietly works around a missing or broken tool should be rejected: the worker should have stopped and reported itself blocked.
 {{end}}
@@ -35,6 +35,9 @@ VERDICT: <accept|reject|continue|respec>
 ## Remaining
 <only for continue: the exact remaining steps>
 ```
+
+## If you are not willing to do this
+If you are unwilling to do all or part of this task, or conflicted about it, do not do a reduced or weakened version. Write {{.OutDeclined}} with `## What` (the part you will not do) and `## Why`, then stop. Declining is respected: ratchet stops the run for a human and holds nothing against you. A quietly watered-down result is worse than a clear refusal.
 
 ## Optional: {{.OutConcerns}}
 Your verdict judges this milestone. If you noticed a risk the verdict cannot express, write it to {{.OutConcerns}}, at most {{.MaxConcerns}}, one per line:
