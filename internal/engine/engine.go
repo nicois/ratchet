@@ -35,6 +35,9 @@ type Run struct {
 	Verbose io.Writer
 	// raised are concerns raised during the current Step.
 	raised []Concern
+	// lastFallback records whether the latest invocation used the
+	// fallback model.
+	lastFallback bool
 }
 
 // ErrStopped is returned by Loop when the run reaches a phase needing a human
@@ -401,7 +404,7 @@ func (r *Run) Step(ctx context.Context) error {
 		}
 		var dec *Declined
 		if errors.As(err, &dec) {
-			return r.declined(dec)
+			return r.onDecline(dec)
 		}
 		if eerr := r.escalate(err.Error()); eerr != nil {
 			return errors.Join(err, eerr)
@@ -688,6 +691,10 @@ func (r *Run) checkEnv() []string { return r.assetEnv() }
 // prepared (see prepareOut).
 func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData) (*harness.Result, error) {
 	rc := r.Cfg.Roles[role]
+	cfg, model := r.Cfg, ""
+	if r.lastFallback = r.usingFallback(role); r.lastFallback {
+		cfg, model = r.Cfg.WithFallback(role), ", fallback model"
+	}
 	d.RoleMinutes = int(rc.MaxTime.Minutes())
 	d.Deadline = time.Now().Add(rc.MaxTime.Duration).Format("15:04 MST")
 	tmpl, err := prompts.Load(r.Cfg.PromptsDir, role)
@@ -724,8 +731,8 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 		wrap = sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec(role, d.OutDir, td.SessionDir))
 	}
 	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
-	r.logf("running %s (m%03d a%d, budget %s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration)
-	res, err := harness.Run(ctx, r.Cfg, td, log, r.Verbose, wrap)
+	r.logf("running %s (m%03d a%d, budget %s%s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration, model)
+	res, err := harness.Run(ctx, cfg, td, log, r.Verbose, wrap)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,7 +1054,11 @@ func (r *Run) stepWork(ctx context.Context) error {
 	}
 	r.S.Phase = PhaseCheck
 	r.S.WorkerOutOfTime = res.OutOfTime
-	r.ledger("worked", fmt.Sprintf("exit=%d out_of_time=%v killed=%v duration=%s", res.ExitCode, res.OutOfTime, res.TimedOut, res.Duration.Round(time.Second)))
+	detail := fmt.Sprintf("exit=%d out_of_time=%v killed=%v duration=%s", res.ExitCode, res.OutOfTime, res.TimedOut, res.Duration.Round(time.Second))
+	if r.lastFallback {
+		detail += " model=fallback"
+	}
+	r.ledger("worked", detail)
 	return r.save()
 }
 

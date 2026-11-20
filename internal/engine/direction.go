@@ -74,8 +74,9 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err() // interrupted: the review reruns next time
 	}
-	var dec *Declined
-	declined := errors.As(err, &dec)
+	if dec := (*Declined)(nil); errors.As(err, &dec) {
+		return err // the trigger is kept, so a fallback model reruns the review
+	}
 	// Done (usable or not): restart the count, drop any manual request, and
 	// have the curator tidy up before the next plan.
 	r.S.PlansSinceDirection = 0
@@ -83,9 +84,6 @@ func (r *Run) stepDirection(ctx context.Context) error {
 		r.S.CuratePending = true
 	}
 	_ = UpdateSettings(r.P, func(s *Settings) { s.DirectionRequested = false })
-	if declined {
-		return err
-	}
 	if err != nil {
 		r.ledger("direction-failed", "the direction review produced no usable verdict; planning continues: "+err.Error())
 		return r.save()

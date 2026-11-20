@@ -70,6 +70,23 @@ type Harness struct {
 	// runs a harness attached to the terminal. Unset: harness.command (or
 	// roles.consult.command) without its print-mode flags.
 	InteractiveCommand []string `yaml:"interactive_command,omitempty"`
+	// Fallback is the alternate model a task is re-submitted to, unchanged,
+	// when the standard one declines it. Unset: a decline stops the run.
+	Fallback *Fallback `yaml:"fallback,omitempty"`
+}
+
+// Fallback overrides how a role is invoked while it uses the alternate
+// model. Set Command (replacing the role's command) when the model is named
+// in harness.command, or ExtraArgs (replacing the role's extra_args) when it
+// is named there. Env is added on top of the role's.
+type Fallback struct {
+	Command   []string          `yaml:"command,omitempty"`
+	ExtraArgs []string          `yaml:"extra_args,omitempty"`
+	Env       map[string]string `yaml:"env,omitempty"`
+}
+
+func (f *Fallback) empty() bool {
+	return f == nil || (f.Command == nil && f.ExtraArgs == nil && len(f.Env) == 0)
 }
 
 // Role holds per-role overrides.
@@ -88,6 +105,8 @@ type Role struct {
 	MaxTime Duration `yaml:"max_time"`
 	// Env adds variables on top of harness.env.
 	Env map[string]string `yaml:"env,omitempty"`
+	// Fallback overrides harness.fallback for this role.
+	Fallback *Fallback `yaml:"fallback,omitempty"`
 }
 
 type Limits struct {
@@ -109,6 +128,10 @@ type Limits struct {
 	// for ratchet to stop for a human: low|medium|high|blocker|never.
 	// A run's own setting (`ratchet threshold`) overrides it.
 	DirectionEscalateAt string `yaml:"direction_escalate_at,omitempty"`
+	// FallbackHoldMax caps how many milestones a role keeps the fallback
+	// model after its standard model declines (the hold doubles with each
+	// consecutive decline, starting at 1).
+	FallbackHoldMax int `yaml:"fallback_hold_max"`
 	// Curate runs the curator after each direction review (default true).
 	Curate *bool `yaml:"curate,omitempty"`
 }
@@ -203,6 +226,7 @@ func Default() *Config {
 			MaxConsecutiveBlocked: 3,
 			MaxDeliverables:       3,
 			DirectionEscalateAt:   "blocker",
+			FallbackHoldMax:       8,
 		},
 	}
 }
@@ -306,6 +330,9 @@ func (c *Config) merge(b []byte) error {
 	if over.Harness.EnvUnset != nil {
 		c.Harness.EnvUnset = over.Harness.EnvUnset
 	}
+	if over.Harness.Fallback != nil {
+		c.Harness.Fallback = over.Harness.Fallback
+	}
 	if over.Harness.InteractiveCommand != nil {
 		c.Harness.InteractiveCommand = over.Harness.InteractiveCommand
 	}
@@ -334,6 +361,9 @@ func (c *Config) merge(b []byte) error {
 			cur.MaxTime = r.MaxTime
 		}
 		cur.Env = mergeMap(cur.Env, r.Env)
+		if r.Fallback != nil {
+			cur.Fallback = r.Fallback
+		}
 	}
 	sb := over.Sandbox
 	if sb.Mode != "" {
@@ -362,6 +392,7 @@ func (c *Config) merge(b []byte) error {
 	setInt(&c.Limits.MaxStateLines, l.MaxStateLines)
 	setInt(&c.Limits.MaxConsecutiveBlocked, l.MaxConsecutiveBlocked)
 	setInt(&c.Limits.MaxDeliverables, l.MaxDeliverables)
+	setInt(&c.Limits.FallbackHoldMax, l.FallbackHoldMax)
 	if l.DirectionEvery != nil {
 		c.Limits.DirectionEvery = l.DirectionEvery
 	}
@@ -479,6 +510,45 @@ func (c *Config) InteractiveCommandFor() []string {
 		}
 	}
 	return out
+}
+
+// FallbackFor is the fallback for role (its own, else harness.fallback), or
+// nil if none is configured.
+func (c *Config) FallbackFor(role string) *Fallback {
+	if r := c.Roles[role]; r != nil && !r.Fallback.empty() {
+		return r.Fallback
+	}
+	if !c.Harness.Fallback.empty() {
+		return c.Harness.Fallback
+	}
+	return nil
+}
+
+// WithFallback returns a copy of c in which role is invoked with its
+// fallback (c itself if it has none). Tools and max_time are unchanged.
+func (c *Config) WithFallback(role string) *Config {
+	fb := c.FallbackFor(role)
+	if fb == nil {
+		return c
+	}
+	cp := *c
+	cp.Roles = make(map[string]*Role, len(c.Roles))
+	for k, v := range c.Roles {
+		cp.Roles[k] = v
+	}
+	r := Role{}
+	if cur := c.Roles[role]; cur != nil {
+		r = *cur
+	}
+	if fb.Command != nil {
+		r.Command = fb.Command
+	}
+	if fb.ExtraArgs != nil {
+		r.ExtraArgs = fb.ExtraArgs
+	}
+	r.Env = mergeMap(mergeMap(nil, r.Env), fb.Env)
+	cp.Roles[role] = &r
+	return &cp
 }
 
 // Marshal renders the effective config as YAML.

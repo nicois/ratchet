@@ -82,6 +82,8 @@ type State struct {
 	ResumeReplans bool `json:"resume_replans,omitempty"`
 	// Declined marks a stop caused by an agent's refusal.
 	Declined bool `json:"declined,omitempty"`
+	// Fallback holds, per role, while it uses the fallback model.
+	Fallback map[string]*FallbackHold `json:"fallback,omitempty"`
 
 	// Direction reviews: planning rounds since the last one, how many have
 	// run, the latest result, and whether the next planner still has to
@@ -312,6 +314,14 @@ func slugify(s string) string {
 		out = "run"
 	}
 	return out
+}
+
+// FallbackHold is a role's switch to the fallback model after its standard
+// model declined: it lasts through milestone Until, and Streak counts the
+// consecutive declines that set it (the hold doubles with each).
+type FallbackHold struct {
+	Until  int `json:"until"`
+	Streak int `json:"streak"`
 }
 
 // DirectionRecord is the latest direction review's outcome.

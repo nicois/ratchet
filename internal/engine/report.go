@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -34,6 +35,8 @@ type Status struct {
 	Curations     int      `json:"curations"`
 	CuratePending bool     `json:"curate_pending,omitempty"`
 	Hygiene       []string `json:"hygiene,omitempty"`
+	// Fallback lists the roles currently on their fallback model.
+	Fallback map[string]*FallbackHold `json:"fallback,omitempty"`
 	// Concerns are those still open (all of them: files.concerns).
 	Concerns         []Concern `json:"open_concerns,omitempty"`
 	Notches          []string  `json:"notches,omitempty"`
@@ -75,6 +78,14 @@ func (r *Run) Status() Status {
 	s.Activity = r.activity()
 	s.Direction, s.Threshold, s.DirectionDueIn = r.S.Direction, r.EscalateAt(), r.DirectionDueIn()
 	s.Curations, s.CuratePending, s.Hygiene = r.S.Curations, r.curateDue(), r.S.Hygiene
+	for role, h := range r.S.Fallback {
+		if r.usingFallback(role) {
+			if s.Fallback == nil {
+				s.Fallback = map[string]*FallbackHold{}
+			}
+			s.Fallback[role] = h
+		}
+	}
 	s.Concerns, s.Files.Concerns = r.openConcerns(), r.P.Concerns()
 	if LoadSettings(r.P).DirectionRequested {
 		s.DirectionDueIn = 0
@@ -177,6 +188,15 @@ func (s Status) Text() string {
 	b.WriteString("  direction:  " + s.directionLine() + "\n")
 	if d := s.Direction; d != nil && d.Instruction != "" {
 		fmt.Fprintf(&b, "              instruction: %s\n", truncate(oneLine(d.Instruction), 200))
+	}
+	roles := make([]string, 0, len(s.Fallback))
+	for role := range s.Fallback {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+	for _, role := range roles {
+		h := s.Fallback[role]
+		fmt.Fprintf(&b, "  fallback:   %s on the fallback model through m%03d (its standard model declined %d time(s) in a row)\n", role, h.Until, h.Streak)
 	}
 	if s.Curations > 0 || s.CuratePending {
 		fmt.Fprintf(&b, "  curation:   %d pass(es)", s.Curations)

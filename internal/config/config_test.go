@@ -119,3 +119,25 @@ func TestCuratorAndConsultDefaults(t *testing.T) {
 		t.Fatalf("consult args: %s", got)
 	}
 }
+
+func TestWithFallback(t *testing.T) {
+	c := Default()
+	c.fill()
+	if c.FallbackFor(RoleWorker) != nil || c.WithFallback(RoleWorker) != c {
+		t.Fatal("no fallback configured")
+	}
+	c.Roles[RoleWorker].ExtraArgs = []string{"--model", "std"}
+	c.Roles[RoleWorker].Env = map[string]string{"A": "1"}
+	c.Harness.Fallback = &Fallback{ExtraArgs: []string{"--model", "alt"}, Env: map[string]string{"B": "2"}}
+	f := c.WithFallback(RoleWorker)
+	if got := strings.Join(f.ArgsFor(RoleWorker), " "); got != "--model alt" || f.Roles[RoleWorker].Env["A"] != "1" || f.Roles[RoleWorker].Env["B"] != "2" {
+		t.Fatalf("args %q env %v", got, f.Roles[RoleWorker].Env)
+	}
+	if strings.Join(c.ArgsFor(RoleWorker), " ") != "--model std" || c.Roles[RoleWorker].Env["B"] != "" {
+		t.Fatal("WithFallback modified the original")
+	}
+	c.Roles[RoleReviewer].Fallback = &Fallback{Command: []string{"other"}}
+	if c.WithFallback(RoleReviewer).CommandFor(RoleReviewer)[0] != "other" {
+		t.Fatal("per-role fallback ignored")
+	}
+}

@@ -63,11 +63,11 @@ func (r *Run) stepCurate(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err() // interrupted: the pass reruns next time
 	}
+	if dec := (*Declined)(nil); errors.As(err, &dec) {
+		return err // the trigger is kept, so a fallback model reruns the pass
+	}
 	r.S.CuratePending = false
 	_ = UpdateSettings(r.P, func(s *Settings) { s.CurateRequested = false })
-	if dec := (*Declined)(nil); errors.As(err, &dec) {
-		return err
-	}
 	if err != nil {
 		r.ledger("curate-failed", "the curator produced no usable output; nothing was changed and planning continues: "+err.Error())
 		return r.save()

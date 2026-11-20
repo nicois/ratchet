@@ -14,6 +14,13 @@ test -f "$RATCHET_PROMPT_FILE"
 if [ -n "${RATCHET_SESSION_DIR:-}" ]; then echo "$RATCHET_ROLE" > "$RATCHET_SESSION_DIR/fake-session.txt"; fi
 echo "fake $RATCHET_ROLE m$RATCHET_MILESTONE a$RATCHET_ATTEMPT mode=$mode"
 
+# stddecline<role>: that role's standard model always declines, its fallback
+# (FAKE_MODEL=fallback) does not. bothdecline<role>: both always decline.
+if { [ "$mode" = "stddecline$RATCHET_ROLE" ] && [ "${FAKE_MODEL:-}" != fallback ]; } || [ "$mode" = "bothdecline$RATCHET_ROLE" ]; then
+  if [ "$RATCHET_ROLE" = worker ]; then echo partial > "$wd/partial-before-decline.txt"; fi
+  printf '## What\nTHE-SENSITIVE-PART\n## Why\nmodel %s will not\n' "${FAKE_MODEL:-standard}" > "$od/DECLINED.md"
+  exit 0
+fi
 # decline<role>: that role declines once (tests run without the sandbox).
 if [ "$mode" = "decline$RATCHET_ROLE" ] && [ ! -e "$run/.fake-declined" ]; then
   touch "$run/.fake-declined"

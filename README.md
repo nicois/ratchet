@@ -117,6 +117,35 @@ re-plan the declined work in another form unless the note says it is in scope.
 A narrower goal needs a new run. A refusal is never sent back as a format
 error.
 
+### A fallback model
+
+Optionally, configure a fallback model, and a decline goes to it instead of
+to a human. The **same task** is re-submitted, unchanged: same milestone,
+attempt and prompt, never reworded or split. The fallback model is just as
+free to decline; if it does, the run stops as above, and both refusals are
+kept. Each switch is logged (`declined`, then `fallback`), and work the
+fallback model did is marked `model=fallback` in its `worked` event.
+
+**How long it stays on the fallback model:** only the role that declined
+switches. It keeps the fallback model through the end of the current
+milestone, then tries its standard model again. A refusal is usually quick,
+so probing again is cheap. If the standard model declines again, the hold
+doubles each time (1, 2, 4, ... milestones, capped at
+`limits.fallback_hold_max`, default 8). The first task the standard model
+completes without declining ends the streak (`fallback-ended`). `ratchet
+status` shows any role currently on its fallback model.
+
+```yaml
+harness:
+  fallback:                  # used by every role unless the role sets its own
+    extra_args: [--model, other-model]   # replaces the role's extra_args
+    # command: [...]         # or replace the whole command (if the model is named in harness.command)
+    # env: {...}
+roles:
+  reviewer:
+    fallback: {extra_args: [--model, another]}
+```
+
 Legitimate work that models are cautious about (security research on your own
 systems, analysing firmware you own) goes better when the agents know the
 context. The assessor records what you stated about ownership, authorization
@@ -341,6 +370,7 @@ harness:
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
   tools_flag: "--tools="     # a role's tools list becomes --tools=read,grep,...
   # interactive_command: [...]  # for `ratchet consult`; default: command minus -p and --max-time
+  # fallback: {extra_args: [--model, other]}  # model a declined task is re-submitted to
 
 roles:                       # assessor | planner | worker | reviewer | direction | curator | consult
   worker:
@@ -361,6 +391,7 @@ limits:
   direction_every: 5          # planning rounds between direction reviews; 0 = off
   direction_escalate_at: blocker  # risk at which a direction review stops the run
   curate: true                # curation pass after each direction review
+  fallback_hold_max: 8        # most milestones a role stays on its fallback model
   max_deliverables: 3         # list items allowed under a spec's ## Deliverable
   max_state_lines: 80
   check_timeout: 10m
