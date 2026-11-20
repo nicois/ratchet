@@ -160,6 +160,10 @@ const (
 	Accept   = "accept"
 	Reject   = "reject"
 	Continue = "continue"
+	// Respec: the spec itself is defective (a check no correct work could
+	// pass, a premise the evidence contradicts). Retrying is pointless; the
+	// milestone goes back to the planner.
+	Respec = "respec"
 )
 
 type Review struct {
@@ -168,7 +172,7 @@ type Review struct {
 	DeadEnd string
 }
 
-var verdictRE = regexp.MustCompile(`(?i)^\s*\**\s*VERDICT\s*\**\s*:\s*\**\s*(accept|reject|continue)\b`)
+var verdictRE = regexp.MustCompile(`(?i)^\s*\**\s*VERDICT\s*\**\s*:\s*\**\s*(accept|reject|continue|respec)\b`)
 
 // ParseReview extracts the verdict line and the Reason / Dead end sections.
 func ParseReview(text string) (*Review, error) {
@@ -184,7 +188,7 @@ func ParseReview(text string) (*Review, error) {
 	r.DeadEnd = strings.TrimSpace(secs["dead end"])
 	var errs []string
 	if r.Verdict == "" {
-		errs = append(errs, "missing line `VERDICT: accept|reject|continue`")
+		errs = append(errs, "missing line `VERDICT: accept|reject|continue|respec`")
 	}
 	if r.Reason == "" {
 		errs = append(errs, "missing or empty section \"## Reason\"")
@@ -419,4 +423,65 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// Curation is a curator's report: concerns to close, clean-ups for the
+// planner, and what it changed.
+type Curation struct {
+	Close   map[int]string // concern ID -> reason
+	Hygiene []string
+	Changes string
+}
+
+var (
+	curateCloseRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])?\s*\**\s*C(\d+)\s*\**\s*[:\-–—]\s*\**\s*(close|closed|keep|open)\b\**\s*[:\-–—,.]?\s*(.*)$`)
+	listTextRE    = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+(.*\S)\s*$`)
+)
+
+// ParseCuration reads CURATION.md: "## Concerns" lines `- C<n>: close - <why>`
+// (or keep), "## Hygiene" list items (at most maxHygiene) and a non-empty
+// "## Changes".
+func ParseCuration(text string, maxHygiene int) (*Curation, error) {
+	c := &Curation{Close: map[int]string{}}
+	var errs []string
+	for _, l := range lines(Section(text, "Concerns")) {
+		if strings.TrimSpace(l) == "" || noneRE.MatchString(l) {
+			continue
+		}
+		m := curateCloseRE.FindStringSubmatch(l)
+		if m == nil {
+			errs = append(errs, fmt.Sprintf("## Concerns line %q: use `- C<n>: close - <why>` or `- C<n>: keep`", truncateRunes(strings.TrimSpace(l), 80)))
+			continue
+		}
+		var id int
+		fmt.Sscanf(m[1], "%d", &id)
+		verb := strings.ToLower(m[2])
+		if verb != "close" && verb != "closed" {
+			continue
+		}
+		why := strings.TrimSpace(m[3])
+		if why == "" {
+			errs = append(errs, fmt.Sprintf("C%d: say why it can be closed", id))
+			continue
+		}
+		c.Close[id] = why
+	}
+	for _, l := range lines(Section(text, "Hygiene")) {
+		m := listTextRE.FindStringSubmatch(l)
+		if m == nil || noneRE.MatchString(l) {
+			continue
+		}
+		c.Hygiene = append(c.Hygiene, strings.TrimSpace(m[1]))
+	}
+	if len(c.Hygiene) > maxHygiene {
+		errs = append(errs, fmt.Sprintf("## Hygiene lists %d items; at most %d: keep the ones that matter most", len(c.Hygiene), maxHygiene))
+	}
+	c.Changes = strings.TrimSpace(Section(text, "Changes"))
+	if c.Changes == "" {
+		errs = append(errs, "missing or empty section \"## Changes\" (write \"none\" if you changed nothing)")
+	}
+	if len(errs) > 0 {
+		return c, errors.New(strings.Join(errs, "; "))
+	}
+	return c, nil
 }

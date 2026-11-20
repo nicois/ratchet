@@ -31,6 +31,7 @@ ratchet confirm
 ratchet run                                 # or: ratchet run --detach && ratchet wait
 ratchet status [--json]                     # what is running now, recent events, roadmap
 ratchet log [--json] [--event rejected,blocked] [--milestone N] [--full]
+ratchet consult                             # interactive, read-only: explain the run and what to run next
 ```
 
 `status` shows the phase, the live agent (role, how long it has run, when it
@@ -57,15 +58,17 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | File | Owner | Purpose |
 |---|---|---|
 | `GOAL.md` | human (locked after confirm) | goal, constraints, definition of done + ```checks |
-| `RESOURCES.md` | assessor | pointer index of relevant files/commands |
+| `RESOURCES.md` | assessor; the curator keeps it current | pointer index of relevant files/commands |
 | `STATE.md` | planner (rewritten, line-capped) | established facts only |
 | `ROADMAP.md` | planner (rewritten, ≤ 8 steps) | advisory guess at the next steps; must say why it was revised or kept; planners only |
-| `DEAD_ENDS.md` | ratchet (append-only) | rejected approaches, one line each |
+| `DEAD_ENDS.md` | ratchet appends; the curator rewrites | lessons from rejected approaches, one line each |
 | `ledger.jsonl` | ratchet (append-only) | every event |
 | `milestones/NNN/spec.md` | planner | objective, deliverable, out of scope, ```checks |
 | `milestones/NNN/attempt-K/` | worker/ratchet/reviewer | `HANDOFF.md`, `checks.md`, `diff.patch`, `review.md`, prompts |
 | `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |
 | `logs/` | ratchet | harness output per role invocation |
+| `curation/NNN/` | ratchet | each curation pass: the curator's report and the files as they were before it |
+| `consult/` | ratchet | the briefings `ratchet consult` gave |
 | `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for humans diagnosing what it did. Under bwrap, agents cannot read other agents' transcripts: they get only the handoff documents |
 
 ## Blocked workers and planner escalation
@@ -84,6 +87,38 @@ milestone), then re-plans the paused work.
 If only a human can meet a need (approval for a large download, credentials,
 installing software outside the sandbox), the planner writes `ESCALATE.md` and
 ratchet stops (exit 2) with that text; `ratchet resume --note "..."` continues.
+
+A reviewer that finds the **spec** defective rather than the work (a check
+no correct output could pass, a premise the evidence contradicts) returns
+`VERDICT: respec`. The attempt is discarded and the milestone goes straight
+back to the planner with the reviewer's diagnosis, instead of being retried
+as-is. No dead end is recorded (the approach did not fail). A respec counts
+towards `max_consecutive_abandon`, so a planner that keeps writing broken
+specs still reaches a human.
+
+## When the run stops: `ratchet consult`
+
+`ratchet consult` starts the harness interactively with a briefing: the
+status, the full escalation reason, the files that matter for the milestone in
+flight, and what each operator command would do *in the current state* (e.g.
+whether a plain `resume` would re-plan or retry the same spec). Its first
+reply is a diagnosis, whether a human is really needed, and up to three
+options with the exact commands to run; then you can question it. It works
+on a live run too, and takes no lock.
+
+The session is read-only: under bwrap the run and the worktree are mounted
+read-only (it can still run `ratchet status`, `git log` or a check), and it
+may read agents' transcripts, which roles cannot. Without the sandbox its
+default tools exclude the shell. The command is `harness.interactive_command`,
+or by default `harness.command` minus `-p`/`--print` and `--max-time`;
+`roles.consult` sets its tools, `extra_args` (a stronger model) and env.
+`ratchet consult --print` shows the briefing path and command instead.
+
+`ratchet resume` with no `--phase` continues where the run stopped, except
+after a reviewer's blocking concern on a rejected attempt: retrying that spec
+would repeat the problem, so it re-plans (`--phase work` overrides). When a
+resume re-plans, the planner is told which milestone was superseded and why.
+`ratchet status` shows which phase a plain resume would continue in.
 
 ## Direction reviews: stepping back with fresh eyes
 
@@ -126,7 +161,8 @@ checked. Each becomes an open concern in `<run>/concerns.json`:
 
 - it is shown in `ratchet status`, logged as a `concern` event, and listed to
   later planners;
-- it stays open until a direction review rules it `addressed`;
+- it stays open until a direction review rules it `addressed` or the curator
+  closes it;
 - the same threshold applies, so a concern at or above it stops the run. This
   happens after the step's own verdict is applied, so resuming carries on
   from there.
@@ -137,6 +173,30 @@ unchanged.
 A review that fails or produces unusable output is logged (`direction-failed`)
 and planning continues. Reviews are kept in `<run>/direction/NNN.md`. The role
 runs rarely, so it is a good place for a stronger model (`roles.direction.extra_args`).
+
+## Curation: keeping the shared files accurate
+
+Every agent reads `DEAD_ENDS.md`, `RESOURCES.md` and the open concerns before
+it starts, so a stale entry misleads every later step: a "dead end" that was
+really a broken check, a resources index pointing at a superseded file, a
+concern about a milestone long since replaced. After each direction review
+(and on `ratchet curate`), a **curator** agent, with the same read-only tools,
+tidies them:
+
+- rewrites the dead ends as lessons, removing or marking `(superseded by
+  mNNN)` entries whose failure was the spec's or whose approach later
+  succeeded, and merging duplicates;
+- fixes and extends the resources index;
+- closes concerns that no longer apply, giving the reason (it cannot change a
+  concern's level);
+- names up to 3 clean-ups the deliverables need (it cannot edit them: they
+  change only through reviewed milestones). The next planner is shown these.
+  It folds them into its milestone or puts them on the roadmap.
+
+Before applying a pass, ratchet saves the previous files in
+`<run>/curation/NNN/`, and logs a `curated` event with what changed. An
+unusable pass changes nothing and is logged (`curate-failed`). Set
+`limits.curate: false` to turn it off.
 
 ## Assets: reusable tools and data, under the same contract
 
@@ -197,7 +257,7 @@ each one.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates. The retry keeps the first
   try's files to repair, and if the first try ran out of time it is told so.
-- **Tool allow-lists**: the assessor, planner and reviewer get only
+- **Tool allow-lists**: the assessor, planner, reviewer, direction reviewer and curator get only
   `read, grep, glob, write, edit` (no shell, code execution, web search or
   subagents), so they cannot drift into doing a worker's job; the sandbox
   still decides where their writes land. Workers keep the harness defaults.
@@ -250,8 +310,9 @@ harness:
   env: {}
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
   tools_flag: "--tools="     # a role's tools list becomes --tools=read,grep,...
+  # interactive_command: [...]  # for `ratchet consult`; default: command minus -p and --max-time
 
-roles:                       # assessor | planner | worker | reviewer
+roles:                       # assessor | planner | worker | reviewer | direction | curator | consult
   worker:
     extra_args: [--model, qwen3-coder, --thinking, low]
     max_time: 30m
@@ -269,6 +330,7 @@ limits:
   max_consecutive_blocked: 3  # blocked attempts with no acceptance before escalating
   direction_every: 5          # planning rounds between direction reviews; 0 = off
   direction_escalate_at: blocker  # risk at which a direction review stops the run
+  curate: true                # curation pass after each direction review
   max_deliverables: 3         # list items allowed under a spec's ## Deliverable
   max_state_lines: 80
   check_timeout: 10m

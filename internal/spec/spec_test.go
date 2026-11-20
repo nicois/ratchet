@@ -163,3 +163,31 @@ func TestParseConcernReview(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestParseRespec(t *testing.T) {
+	r, err := ParseReview("VERDICT: respec\n\n## Reason\ncheck 3 is literal BRE\n")
+	if err != nil || r.Verdict != Respec {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestParseCuration(t *testing.T) {
+	c, err := ParseCuration("## Concerns\n- C1: close - superseded by m009\n- **C3**: keep\n## Hygiene\n- notes.md: drop §3.4b\n- HANDOFF.md: mark historical\n## Changes\n- merged two dead ends\n", 3)
+	if err != nil || c.Close[1] != "superseded by m009" || len(c.Close) != 1 || len(c.Hygiene) != 2 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := ParseCuration("## Concerns\nnone\n## Hygiene\nnone\n## Changes\nnone\n", 3); err != nil {
+		t.Fatal(err)
+	}
+	bad := []string{
+		"## Concerns\n- C1: close\n## Changes\nx\n",       // no reason
+		"## Concerns\n- drop C1\n## Changes\nx\n",         // unparseable
+		"## Hygiene\n- a\n- b\n- c\n- d\n## Changes\nx\n", // too many
+		"## Concerns\nnone\n",                             // no changes
+	}
+	for _, b := range bad {
+		if _, err := ParseCuration(b, 3); err == nil {
+			t.Errorf("accepted %q", b)
+		}
+	}
+}

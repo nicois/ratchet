@@ -77,6 +77,9 @@ type State struct {
 	Notice               string `json:"notice,omitempty"` // message for the next planner
 	EscalationReason     string `json:"escalation_reason,omitempty"`
 	ResumePhase          Phase  `json:"resume_phase,omitempty"`
+	// ResumeReplans makes a plain `resume` re-plan instead of returning to
+	// ResumePhase (set when retrying the in-flight spec would be pointless).
+	ResumeReplans bool `json:"resume_replans,omitempty"`
 
 	// Direction reviews: planning rounds since the last one, how many have
 	// run, the latest result, and whether the next planner still has to
@@ -85,6 +88,12 @@ type State struct {
 	DirectionReviews    int              `json:"direction_reviews,omitempty"`
 	Direction           *DirectionRecord `json:"direction,omitempty"`
 	DirectionPending    bool             `json:"direction_pending,omitempty"`
+
+	// Curation: whether a pass is due before the next plan, how many have
+	// run, and the deliverable clean-ups the next planner should schedule.
+	CuratePending bool     `json:"curate_pending,omitempty"`
+	Curations     int      `json:"curations,omitempty"`
+	Hygiene       []string `json:"hygiene,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -108,6 +117,10 @@ func (p Paths) Settings() string   { return filepath.Join(p.Dir, "settings.json"
 func (p Paths) DirectionHistory(n int) string {
 	return filepath.Join(p.Dir, "direction", fmt.Sprintf("%03d.md", n))
 }
+func (p Paths) CurationDir(n int) string {
+	return filepath.Join(p.Dir, "curation", fmt.Sprintf("%03d", n))
+}
+func (p Paths) Consult() string { return filepath.Join(p.Dir, "consult") }
 func (p Paths) DirectionPrompt(n int) string {
 	return filepath.Join(p.Dir, "direction", fmt.Sprintf("prompt-%03d.md", n))
 }
@@ -318,6 +331,8 @@ type Settings struct {
 	EscalateAt string `json:"direction_escalate_at,omitempty"`
 	// DirectionRequested asks for a direction review at the next planning round.
 	DirectionRequested bool `json:"direction_requested,omitempty"`
+	// CurateRequested asks for a curation pass at the next planning round.
+	CurateRequested bool `json:"curate_requested,omitempty"`
 }
 
 func LoadSettings(p Paths) Settings {

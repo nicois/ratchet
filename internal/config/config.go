@@ -25,9 +25,14 @@ const (
 	RoleReviewer = "reviewer"
 	// RoleDirection periodically steps back and reviews the run's direction.
 	RoleDirection = "direction"
+	// RoleCurator tidies the run's shared files after each direction review.
+	RoleCurator = "curator"
+	// RoleConsult is the interactive session `ratchet consult` starts for a
+	// human operator; ratchet never dispatches it.
+	RoleConsult = "consult"
 )
 
-var AllRoles = []string{RoleAssessor, RolePlanner, RoleWorker, RoleReviewer, RoleDirection}
+var AllRoles = []string{RoleAssessor, RolePlanner, RoleWorker, RoleReviewer, RoleDirection, RoleCurator, RoleConsult}
 
 // ExtraArgsMarker, as a whole element of a command template, expands to the
 // role's extra_args (zero or more elements).
@@ -61,6 +66,10 @@ type Harness struct {
 	// ToolsFlag prefixes a role's comma-joined tools list; the result is
 	// spliced in at the "{{.ExtraArgs}}" marker, before extra_args.
 	ToolsFlag string `yaml:"tools_flag,omitempty"`
+	// InteractiveCommand is the argv template for `ratchet consult`, which
+	// runs a harness attached to the terminal. Unset: harness.command (or
+	// roles.consult.command) without its print-mode flags.
+	InteractiveCommand []string `yaml:"interactive_command,omitempty"`
 }
 
 // Role holds per-role overrides.
@@ -100,7 +109,12 @@ type Limits struct {
 	// for ratchet to stop for a human: low|medium|high|blocker|never.
 	// A run's own setting (`ratchet threshold`) overrides it.
 	DirectionEscalateAt string `yaml:"direction_escalate_at,omitempty"`
+	// Curate runs the curator after each direction review (default true).
+	Curate *bool `yaml:"curate,omitempty"`
 }
+
+// CurateEnabled is Curate with its default applied.
+func (l Limits) CurateEnabled() bool { return l.Curate == nil || *l.Curate }
 
 // DirectionInterval is DirectionEvery with its default applied.
 func (l Limits) DirectionInterval() int {
@@ -205,6 +219,10 @@ var defaultTools = map[string][]string{
 	RolePlanner:   readOnlyTools,
 	RoleReviewer:  readOnlyTools,
 	RoleDirection: readOnlyTools,
+	RoleCurator:   readOnlyTools,
+	// The operator's consultant may run commands (ratchet status, git log,
+	// a check) but writes nothing: the sandbox keeps the run read-only.
+	RoleConsult: {"read", "grep", "glob", "bash"},
 }
 
 // ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
@@ -227,6 +245,8 @@ var defaultMaxTime = map[string]time.Duration{
 	RoleWorker:    30 * time.Minute,
 	RoleReviewer:  10 * time.Minute,
 	RoleDirection: 10 * time.Minute,
+	RoleCurator:   15 * time.Minute,
+	RoleConsult:   0, // interactive: no time limit
 }
 
 // Paths returns candidate config files in load order. Missing files are skipped.
@@ -285,6 +305,9 @@ func (c *Config) merge(b []byte) error {
 	c.Harness.Env = mergeMap(c.Harness.Env, over.Harness.Env)
 	if over.Harness.EnvUnset != nil {
 		c.Harness.EnvUnset = over.Harness.EnvUnset
+	}
+	if over.Harness.InteractiveCommand != nil {
+		c.Harness.InteractiveCommand = over.Harness.InteractiveCommand
 	}
 	if over.Harness.ToolsFlag != "" {
 		c.Harness.ToolsFlag = over.Harness.ToolsFlag
@@ -345,6 +368,9 @@ func (c *Config) merge(b []byte) error {
 	if l.DirectionEscalateAt != "" {
 		c.Limits.DirectionEscalateAt = l.DirectionEscalateAt
 	}
+	if l.Curate != nil {
+		c.Limits.Curate = l.Curate
+	}
 	if l.CheckTimeout.Duration != 0 {
 		c.Limits.CheckTimeout = l.CheckTimeout
 	}
@@ -382,6 +408,10 @@ func (c *Config) fill() {
 	if c.Limits.DirectionEvery == nil {
 		n := c.Limits.DirectionInterval()
 		c.Limits.DirectionEvery = &n
+	}
+	if c.Limits.Curate == nil {
+		on := true
+		c.Limits.Curate = &on
 	}
 	c.PromptsDir = ExpandHome(c.PromptsDir)
 	c.WorktreeRoot = ExpandHome(c.WorktreeRoot)
@@ -427,6 +457,28 @@ func (c *Config) CommandFor(role string) []string {
 		return r.Command
 	}
 	return c.Harness.Command
+}
+
+// InteractiveCommandFor is the argv template `ratchet consult` uses:
+// harness.interactive_command, else the role's (or harness) command with its
+// non-interactive flags removed (-p/--print, and --max-time with its value).
+func (c *Config) InteractiveCommandFor() []string {
+	if len(c.Harness.InteractiveCommand) > 0 {
+		return c.Harness.InteractiveCommand
+	}
+	src := c.CommandFor(RoleConsult)
+	var out []string
+	for i := 0; i < len(src); i++ {
+		switch el := src[i]; {
+		case el == "-p" || el == "--print":
+		case el == "--max-time":
+			i++ // and its value
+		case strings.HasPrefix(el, "--max-time="):
+		default:
+			out = append(out, el)
+		}
+	}
+	return out
 }
 
 // Marshal renders the effective config as YAML.

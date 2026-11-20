@@ -40,6 +40,10 @@ type Spec struct {
 	// Writable are extra writable directories, mounted last (e.g. the
 	// staging directory a recipe builds an asset into).
 	Writable []string
+	// Interactive keeps the terminal usable (no --new-session), for a
+	// session a human drives. Kernels since 6.2 refuse TIOCSTI input
+	// injection by default, which --new-session otherwise guards against.
+	Interactive bool
 }
 
 // Enabled reports whether cfg asks for sandboxing.
@@ -66,8 +70,11 @@ func Wrap(cfg config.Sandbox, s Spec, argv []string) ([]string, error) {
 		return nil, err
 	}
 	home, _ := os.UserHomeDir()
-	a := []string{"bwrap", "--die-with-parent", "--unshare-pid", "--new-session",
-		"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
+	a := []string{"bwrap", "--die-with-parent", "--unshare-pid"}
+	if !s.Interactive {
+		a = append(a, "--new-session")
+	}
+	a = append(a, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp")
 	if cfg.UnshareNet {
 		a = append(a, "--unshare-net")
 	}

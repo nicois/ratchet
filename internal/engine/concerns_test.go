@@ -38,10 +38,14 @@ func TestConcernsRaisedSurfacedAndClosed(t *testing.T) {
 		t.Fatalf("after review: %+v", open)
 	}
 	all, _ := r.Concerns()
-	if all[0].Status != ConcernAddressed || all[0].ClosedBy != 1 || !strings.Contains(all[0].Note, "irrelevant") {
+	if all[0].Status != ConcernAddressed || all[0].ClosedBy != "direction review 1" || !strings.Contains(all[0].Note, "irrelevant") {
 		t.Fatalf("C1 not closed: %+v", all[0])
 	}
-	// The next planner sees what is still open.
+	// The curator runs next (it keeps C2), then the planner sees what is open.
+	must(t, r.Step(ctx))
+	if r.S.CuratePending || r.S.Curations != 1 {
+		t.Fatalf("curator did not run: pending=%v n=%d", r.S.CuratePending, r.S.Curations)
+	}
 	must(t, r.Step(ctx))
 	if p := readFile(r.P.PlannerPrompt(2)); !strings.Contains(p, "C2 [medium]") || strings.Contains(p, "C1 [low]") {
 		t.Fatalf("planner 2 open concerns wrong:\n%s", p)

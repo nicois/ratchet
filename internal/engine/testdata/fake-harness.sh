@@ -201,6 +201,13 @@ reviewer)
       printf -- '- this is not a valid concern\n' > "$od/CONCERNS.md"
     fi ;;
   esac
+  if [ "$mode" = respec ] && [ "$RATCHET_MILESTONE" = 1 ]; then
+    printf 'VERDICT: respec\n\n## Reason\nCheck 1 uses BRE {4}, which is literal: no output can pass. Use grep -E.\n' > "$out"; exit 0
+  fi
+  if [ "$mode" = rejectblocker ] && [ "$RATCHET_MILESTONE" = 1 ]; then
+    printf -- '- blocker: check 1 cannot pass whatever the worker does. Evidence: spec.md\n' > "$od/CONCERNS.md"
+    printf 'VERDICT: reject\n\n## Reason\nThe check cannot pass.\n\n## Dead end\nnone: the spec is broken\n' > "$out"; exit 0
+  fi
   if [ "$mode" = reject ] || [ "$mode" = toobig ]; then
     printf 'VERDICT: reject\n\n## Reason\nNot good enough.\n\n## Dead end\nwriting the file directly was judged wrong\n' > "$out"
   else
@@ -213,6 +220,19 @@ direction)
   baddirection) echo "looks fine to me" > "$out" ;;
   concern) printf 'VERDICT: on_track\nRISK: low\n\n## Coverage\n- hello.txt contains hi: done\n\n## Assessment\nFine.\n\n## Concerns reviewed\n- C1: addressed - trailing newline is irrelevant to grep -qx\n- C2: open - the check is still weak\n' > "$out" ;;
   *) printf 'VERDICT: on_track\nRISK: low\n\n## Coverage\n- hello.txt contains hi: in progress\n\n## Assessment\nFine.\n' > "$out" ;;
+  esac
+  ;;
+curator)
+  case $mode in
+  curate)
+    printf '# Dead ends\n\nApproaches that were tried and rejected. Do not repeat them.\n\n- CURATED-LESSON: do not write the file twice\n' > "$od/DEAD_ENDS.md"
+    printf -- '- hello.txt: the deliverable\n- CURATED-POINTER\n' > "$od/RESOURCES.md"
+    printf '## Concerns\n- C1: close - superseded by m001\n## Hygiene\n- hello.txt: TIDY-ME drop the trailing blank line\n## Changes\n- rewrote one dead end\n' > "$out" ;;
+  badcurate)
+    printf '# Dead ends\n- WIPED\n' > "$od/DEAD_ENDS.md"
+    printf '## Concerns\n- C99: close - no such concern\n## Changes\nnone\n' > "$out" ;;
+  concern) printf '## Concerns\n- C2: keep\n## Hygiene\nnone\n## Changes\nnone\n' > "$out" ;;
+  *) printf '## Concerns\nnone\n## Hygiene\nnone\n## Changes\nnone\n' > "$out" ;;
   esac
   ;;
 esac

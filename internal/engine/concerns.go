@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nicois/ratchet/internal/config"
 	"github.com/nicois/ratchet/internal/risk"
 	"github.com/nicois/ratchet/internal/spec"
 )
@@ -22,8 +23,8 @@ const (
 )
 
 // Concern is a risk a planner or reviewer flagged that its normal output
-// cannot express. Concerns stay open until a direction review addresses
-// them; one at or above the run's threshold stops the run.
+// cannot express. Concerns stay open until a direction review or the
+// curator closes them; one at or above the run's threshold stops the run.
 type Concern struct {
 	ID        int       `json:"id"`
 	Role      string    `json:"role"`
@@ -33,7 +34,7 @@ type Concern struct {
 	Text      string    `json:"text"`
 	Raised    time.Time `json:"raised"`
 	Status    string    `json:"status"`
-	ClosedBy  int       `json:"closed_by,omitempty"` // direction review number
+	ClosedBy  string    `json:"closed_by,omitempty"` // e.g. "direction review 2", "curator 1"
 	Note      string    `json:"note,omitempty"`      // the review's reason
 }
 
@@ -128,35 +129,47 @@ func (r *Run) escalateOnConcerns() error {
 	}
 	threshold := r.EscalateAt()
 	for _, c := range raised {
-		if risk.Reaches(c.Level, threshold) {
-			return r.escalate(fmt.Sprintf("the %s raised concern C%d at risk %s (threshold %s): %s. Review it (`ratchet status`), then `ratchet resume [--note \"...\"]`, or change the bar with `ratchet threshold`",
-				c.Role, c.ID, c.Level, threshold, truncate(oneLine(c.Text), 300)))
+		if !risk.Reaches(c.Level, threshold) {
+			continue
 		}
+		// After a rejection the next step retries the very spec the
+		// reviewer was worried about; resuming re-plans instead.
+		replan, hint := false, "continues where it stopped"
+		if c.Role == config.RoleReviewer && r.S.Phase == PhaseWork && r.S.PrevAttempt == 0 {
+			replan, hint = true, "re-plans the milestone (`--phase work` would retry the same spec)"
+		}
+		if err := r.escalate(fmt.Sprintf("the %s raised concern C%d at risk %s (threshold %s): %s. Review it (`ratchet status`, or `ratchet consult`), then `ratchet resume [--note \"...\"]`, which %s, or change the bar with `ratchet threshold`",
+			c.Role, c.ID, c.Level, threshold, truncate(oneLine(c.Text), 300), hint)); err != nil {
+			return err
+		}
+		r.S.ResumeReplans = replan
+		return r.save()
 	}
 	return nil
 }
 
-// closeConcerns applies a direction review's rulings.
-func (r *Run) closeConcerns(review int, rulings map[int]spec.ConcernClosure) error {
+// closeConcerns closes the open concerns in rulings (ID -> why); by names
+// who closed them. It returns the IDs closed.
+func (r *Run) closeConcerns(by string, rulings map[int]string) ([]int, error) {
 	if len(rulings) == 0 {
-		return nil
+		return nil, nil
 	}
 	cs, err := r.Concerns()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	changed := false
+	var closed []int
 	for i := range cs {
-		ru, ok := rulings[cs[i].ID]
-		if !ok || cs[i].Status != ConcernOpen || !ru.Addressed {
+		note, ok := rulings[cs[i].ID]
+		if !ok || cs[i].Status != ConcernOpen {
 			continue
 		}
-		cs[i].Status, cs[i].ClosedBy, cs[i].Note = ConcernAddressed, review, ru.Note
-		r.ledger("concern-closed", fmt.Sprintf("C%d addressed (direction review %d): %s", cs[i].ID, review, ru.Note))
-		changed = true
+		cs[i].Status, cs[i].ClosedBy, cs[i].Note = ConcernAddressed, by, note
+		r.ledger("concern-closed", fmt.Sprintf("C%d closed by %s: %s", cs[i].ID, by, note))
+		closed = append(closed, cs[i].ID)
 	}
-	if !changed {
-		return nil
+	if len(closed) == 0 {
+		return nil, nil
 	}
-	return r.saveConcerns(cs)
+	return closed, r.saveConcerns(cs)
 }

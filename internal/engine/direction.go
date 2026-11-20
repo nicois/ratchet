@@ -74,8 +74,12 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err() // interrupted: the review reruns next time
 	}
-	// Done (usable or not): restart the count and drop any manual request.
+	// Done (usable or not): restart the count, drop any manual request, and
+	// have the curator tidy up before the next plan.
 	r.S.PlansSinceDirection = 0
+	if r.Cfg.Limits.CurateEnabled() {
+		r.S.CuratePending = true
+	}
 	_ = UpdateSettings(r.P, func(s *Settings) { s.DirectionRequested = false })
 	if err != nil {
 		r.ledger("direction-failed", "the direction review produced no usable verdict; planning continues: "+err.Error())
@@ -94,7 +98,13 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	}
 	rec.Escalated = risk.Reaches(parsed.Risk, threshold)
 	r.S.Direction, r.S.DirectionReviews = rec, n
-	if err := r.closeConcerns(n, spec.ParseConcernReview(readFile(src))); err != nil {
+	rulings := map[int]string{}
+	for id, ru := range spec.ParseConcernReview(readFile(src)) {
+		if ru.Addressed {
+			rulings[id] = ru.Note
+		}
+	}
+	if _, err := r.closeConcerns(fmt.Sprintf("direction review %d", n), rulings); err != nil {
 		return err
 	}
 	r.S.DirectionPending = parsed.Verdict == spec.Redirect || parsed.Instruction != ""
@@ -144,7 +154,7 @@ func (r *Run) milestoneSummary() []string {
 			}
 		case "worked":
 			m.attempts++
-		case "accepted", "rejected", "abandoned", "blocked", "continued", "escalated", "complete", "done-refuted":
+		case "accepted", "rejected", "respec", "abandoned", "blocked", "continued", "escalated", "complete", "done-refuted":
 			m.outcome = e.Event
 		}
 	}

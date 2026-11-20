@@ -14,6 +14,7 @@ You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your s
 ## Decide one verdict
 - accept: every check passed AND the change does what the Objective says AND nothing out of scope was changed.
 - continue: the work is clearly most of the way there, the remainder is small and well understood, and only time ran out. {{if not .ContinueAllowed}}NOT AVAILABLE for this attempt: choose accept or reject.{{end}}
+- respec: the SPEC is defective, so no correct work could pass it (e.g. a check that is wrong whatever the output, or a premise the evidence contradicts). The milestone goes straight back to the planner; say in Reason exactly what is wrong with the spec and how to fix it.
 - reject: anything else. Rejection is normal and cheap; ratchet will discard the change and record what you learned.
 
 Be strict. Passing checks are necessary, not sufficient: look for hard-coded results, deleted tests, disabled checks, or unrelated edits.
@@ -23,7 +24,7 @@ Be strict. Passing checks are necessary, not sufficient: look for hard-coded res
 
 ## Write {{.OutReview}} in exactly this shape
 ```
-VERDICT: <accept|reject|continue>
+VERDICT: <accept|reject|continue|respec>
 
 ## Reason
 <2 to 6 sentences, citing specific files or check results>

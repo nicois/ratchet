@@ -260,13 +260,19 @@ func (r *Run) Resume(phase Phase, note string) error {
 	}
 	target := phase
 	if target == "" {
-		target = r.S.ResumePhase
+		target = r.DefaultResumePhase()
 	}
 	if target == "" {
 		target = PhasePlan
 	}
+	inFlight := r.S.MilestoneTitle != "" && (r.S.ResumePhase == PhaseWork || r.S.ResumePhase == PhaseCheck || r.S.ResumePhase == PhaseReview)
+	if target == PhasePlan && inFlight && r.S.Phase == PhaseEscalated {
+		r.S.Notice = strings.TrimSpace(r.S.Notice + fmt.Sprintf("\nMilestone %03d (%q) was halted for a human and is superseded by this planning round: re-issue it (fixed) or plan something else. Its spec: %s. Why it stopped: %s",
+			r.S.Milestone, r.S.MilestoneTitle, r.P.Spec(r.S.Milestone), truncate(oneLine(r.S.EscalationReason), 600)))
+	}
 	r.S.Phase = target
 	r.S.EscalationReason = ""
+	r.S.ResumeReplans = false
 	r.S.ConsecutiveAbandoned = 0
 	if target == PhasePlan && r.S.Git {
 		// A fresh plan supersedes whatever milestone was in flight; the
@@ -280,6 +286,17 @@ func (r *Run) Resume(phase Phase, note string) error {
 	}
 	r.ledger("resumed", fmt.Sprintf("phase=%s note=%s", target, note))
 	return r.save()
+}
+
+// DefaultResumePhase is where a plain `ratchet resume` continues.
+func (r *Run) DefaultResumePhase() Phase {
+	switch {
+	case r.S.ResumeReplans:
+		return PhasePlan
+	case r.S.ResumePhase != "":
+		return r.S.ResumePhase
+	}
+	return PhasePlan
 }
 
 func (r *Run) Abort(reason string) error {
@@ -313,7 +330,7 @@ func (r *Run) Loop(ctx, drain context.Context, maxIter int, deadline time.Time) 
 		if r.S.Phase.Stops() {
 			return &Stopped{Phase: r.S.Phase, Reason: r.stopReason()}
 		}
-		if r.S.Phase == PhasePlan && !r.directionDue() {
+		if r.S.Phase == PhasePlan && !r.directionDue() && !r.curateDue() {
 			if plans >= maxIter {
 				return &Stopped{Phase: r.S.Phase, Reason: fmt.Sprintf("iteration limit (%d) reached", maxIter), Limit: true}
 			}
@@ -359,9 +376,12 @@ func (r *Run) Step(ctx context.Context) error {
 	case PhaseAssess:
 		err = r.stepAssess(ctx)
 	case PhasePlan:
-		if r.directionDue() {
+		switch {
+		case r.directionDue():
 			err = r.stepDirection(ctx)
-		} else {
+		case r.curateDue():
+			err = r.stepCurate(ctx)
+		default:
 			err = r.stepPlan(ctx)
 		}
 	case PhaseWork:
@@ -442,10 +462,14 @@ type promptData struct {
 	Milestones                                                           []string
 	Delivered                                                            string
 	DirectionEvery, DirectionN                                           int
-	GoalFile, ResourcesFile, StateFile, DeadEndsFile, DoneFile           string
-	Workdir, RunDir                                                      string
-	SpecFile, HandoffFile, ChecksFile, DiffFile, ReviewFile              string
-	PrevHandoffFile, PrevReviewFile                                      string
+	// Curation.
+	CurationN, MaxHygiene                                      int
+	OutDeadEnds, OutCuration                                   string
+	Hygiene                                                    []string
+	GoalFile, ResourcesFile, StateFile, DeadEndsFile, DoneFile string
+	Workdir, RunDir                                            string
+	SpecFile, HandoffFile, ChecksFile, DiffFile, ReviewFile    string
+	PrevHandoffFile, PrevReviewFile                            string
 	// Output paths: the only files a role writes, all inside its OutDir.
 	OutDir, OutGoal, OutResources, OutState, OutSpec, OutDone, OutHandoff, OutReview string
 	MilestoneLabel                                                                   string
@@ -484,7 +508,7 @@ func (r *Run) fsNote(role string) string {
 		}
 	case config.RoleAssessor, config.RolePlanner:
 		b.WriteString("Writable: your output directory only; the working directory is read-only to you. The acceptance checks you write will run later in a fresh private /tmp against the working directory, so a check must depend only on files in the working directory - never on anything in /tmp, the home directory, or a tool at a /tmp path.\n")
-	case config.RoleReviewer, config.RoleDirection:
+	case config.RoleReviewer, config.RoleDirection, config.RoleCurator:
 		b.WriteString("Writable: your output directory only.\n")
 	}
 	return b.String()
@@ -514,6 +538,7 @@ func (r *Run) baseData() promptData {
 		OpenConcerns:    concernLines(r.openConcerns()),
 		MaxConcerns:     maxConcerns,
 		RiskThreshold:   r.EscalateAt(),
+		Hygiene:         r.S.Hygiene,
 	}
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
@@ -545,6 +570,8 @@ const (
 	outRoadmap   = "ROADMAP.md"
 	outDirection = "DIRECTION.md"
 	outConcerns  = "CONCERNS.md"
+	outDeadEnds  = "DEAD_ENDS.md"
+	outCuration  = "CURATION.md"
 )
 
 // roadmapMaxItems caps the planner's advisory roadmap: step 1 is the
@@ -558,6 +585,7 @@ var primaryOutput = map[string]string{
 	config.RoleWorker:    outHandoff,
 	config.RoleReviewer:  outReview,
 	config.RoleDirection: outDirection,
+	config.RoleCurator:   outCuration,
 }
 
 // prepareOut creates a fresh OutDir for role, seeds it with copies of files
@@ -596,6 +624,7 @@ func (r *Run) prepareOutKeep(role string, d *promptData, seed map[string]string,
 	d.OutRoadmap = filepath.Join(dir, outRoadmap)
 	d.OutDirection = filepath.Join(dir, outDirection)
 	d.OutConcerns = filepath.Join(dir, outConcerns)
+	d.OutDeadEnds, d.OutCuration = filepath.Join(dir, outDeadEnds), filepath.Join(dir, outCuration)
 	return dir, nil
 }
 
@@ -824,7 +853,7 @@ func (r *Run) history(n int) []string {
 	var out []string
 	for _, e := range es {
 		switch e.Event {
-		case "accepted", "rejected", "continued", "abandoned", "done-refuted", "violation", "resumed", "blocked", "escalated":
+		case "accepted", "rejected", "respec", "continued", "abandoned", "done-refuted", "violation", "resumed", "blocked", "escalated", "curated":
 		default:
 			continue
 		}
@@ -895,6 +924,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	}
 	r.S.PlansSinceDirection++
 	r.S.DirectionPending = false
+	r.S.Hygiene = nil
 	if err := r.raiseConcerns(config.RolePlanner, out); err != nil {
 		return err
 	}
@@ -1126,6 +1156,8 @@ func (r *Run) stepReview(ctx context.Context) error {
 	switch rev.Verdict {
 	case spec.Accept:
 		return r.accept(rev)
+	case spec.Respec:
+		return r.respec(rev)
 	case spec.Continue:
 		r.discardCandidate()
 		r.S.Continuations++
@@ -1200,7 +1232,9 @@ func (r *Run) block(out string) error {
 	return r.save()
 }
 
-func (r *Run) reject(rev *spec.Review) error {
+// discardAttempt throws away the current attempt's change, keeping it
+// reachable under refs/ratchet/<id>/rejected/ for a human.
+func (r *Run) discardAttempt() error {
 	n, a := r.S.Milestone, r.S.Attempt
 	r.discardCandidate()
 	if r.S.Git && !r.isAssetMilestone() {
@@ -1212,6 +1246,37 @@ func (r *Run) reject(rev *spec.Review) error {
 		if err := gitx.ResetHard(r.S.Workdir, r.S.Notch); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// respec handles a reviewer's finding that the spec itself is defective: a
+// retry of the same spec cannot succeed, so the milestone goes straight
+// back to the planner with the diagnosis. Nothing is added to the dead
+// ends - the approach did not fail, the spec did. It counts towards the
+// consecutive-abandon limit, so a planner that keeps writing broken specs
+// still reaches a human.
+func (r *Run) respec(rev *spec.Review) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	if err := r.discardAttempt(); err != nil {
+		return err
+	}
+	r.ledger("respec", rev.Reason)
+	r.S.Rejections, r.S.Continuations, r.S.PrevAttempt = 0, 0, 0
+	r.S.ConsecutiveAbandoned++
+	r.S.Phase = PhasePlan
+	if r.S.ConsecutiveAbandoned >= r.Cfg.Limits.MaxConsecutiveAbandon {
+		return r.escalate(fmt.Sprintf("%d milestones in a row were abandoned or sent back for respec; the plan needs human guidance (latest: %s). Resume with `ratchet resume --note \"...\"`", r.S.ConsecutiveAbandoned, r.P.Review(n, a)))
+	}
+	r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was sent back for RESPEC: its reviewer found the SPEC defective, not the work.\nReviewer: %s\nDefective spec: %s\nThe worker's notes: %s\nRe-issue it with the defect fixed, keeping its intent unless the reviewer shows the premise itself is wrong.",
+		n, r.S.MilestoneTitle, truncate(oneLine(rev.Reason), 800), r.P.Spec(n), r.P.Handoff(n, a))
+	return r.save()
+}
+
+func (r *Run) reject(rev *spec.Review) error {
+	n, a := r.S.Milestone, r.S.Attempt
+	if err := r.discardAttempt(); err != nil {
+		return err
 	}
 	line := fmt.Sprintf("- m%03d a%d (%s): %s\n", n, a, r.S.MilestoneTitle, oneLine(rev.DeadEnd))
 	if f, err := os.OpenFile(r.P.DeadEnds(), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {

@@ -29,6 +29,11 @@ type Status struct {
 	Direction      *DirectionRecord `json:"direction,omitempty"`
 	Threshold      string           `json:"escalate_at"`
 	DirectionDueIn int              `json:"direction_due_in"`
+	// Curation: passes so far, whether one is due before the next plan, and
+	// the deliverable clean-ups waiting for the next planner.
+	Curations     int      `json:"curations"`
+	CuratePending bool     `json:"curate_pending,omitempty"`
+	Hygiene       []string `json:"hygiene,omitempty"`
 	// Concerns are those still open (all of them: files.concerns).
 	Concerns         []Concern `json:"open_concerns,omitempty"`
 	Notches          []string  `json:"notches,omitempty"`
@@ -69,6 +74,7 @@ func (r *Run) Status() Status {
 	}
 	s.Activity = r.activity()
 	s.Direction, s.Threshold, s.DirectionDueIn = r.S.Direction, r.EscalateAt(), r.DirectionDueIn()
+	s.Curations, s.CuratePending, s.Hygiene = r.S.Curations, r.curateDue(), r.S.Hygiene
 	s.Concerns, s.Files.Concerns = r.openConcerns(), r.P.Concerns()
 	if LoadSettings(r.P).DirectionRequested {
 		s.DirectionDueIn = 0
@@ -111,7 +117,7 @@ func (r *Run) Status() Status {
 	case PhaseAwaitConfirm:
 		s.Next = fmt.Sprintf("human: review/edit %s, then `ratchet confirm`", r.P.Goal())
 	case PhaseEscalated:
-		s.Next = "human: read the escalation reason and dead ends, then `ratchet resume [--note \"guidance\"]` or `ratchet abort`"
+		s.Next = fmt.Sprintf("human: read the escalation reason (or run `ratchet consult`), then `ratchet resume [--note \"guidance\"]` (continues in phase %s) or `ratchet abort`", r.DefaultResumePhase())
 	case PhaseComplete:
 		s.Next = "human: review the branch (see review_commands), then merge or discard"
 	case PhaseAborted:
@@ -172,8 +178,18 @@ func (s Status) Text() string {
 	if d := s.Direction; d != nil && d.Instruction != "" {
 		fmt.Fprintf(&b, "              instruction: %s\n", truncate(oneLine(d.Instruction), 200))
 	}
+	if s.Curations > 0 || s.CuratePending {
+		fmt.Fprintf(&b, "  curation:   %d pass(es)", s.Curations)
+		if s.CuratePending {
+			b.WriteString("; next pass due before the next plan")
+		}
+		b.WriteString("\n")
+		for _, h := range s.Hygiene {
+			fmt.Fprintf(&b, "              clean-up for the planner: %s\n", truncate(oneLine(h), 180))
+		}
+	}
 	if len(s.Concerns) > 0 {
-		b.WriteString("  concerns (open, closed by direction reviews):\n")
+		b.WriteString("  concerns (open; closed by direction reviews or the curator):\n")
 		for _, c := range s.Concerns {
 			fmt.Fprintf(&b, "    %s\n", truncate(oneLine(c.Line()), 200))
 		}

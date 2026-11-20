@@ -92,3 +92,30 @@ func TestToolsDefaultsAndOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestInteractiveCommandDerivedFromHarness(t *testing.T) {
+	c := Default()
+	c.Harness.Command = []string{"omp", "-p", "--model", "m", "--max-time", "{{.MaxTimeSeconds}}", "--max-time=5", "--print", ExtraArgsMarker, "@{{.PromptFile}}"}
+	got := strings.Join(c.InteractiveCommandFor(), " ")
+	if got != "omp --model m "+ExtraArgsMarker+" @{{.PromptFile}}" {
+		t.Fatalf("derived: %s", got)
+	}
+	c.Harness.InteractiveCommand = []string{"other"}
+	if c.InteractiveCommandFor()[0] != "other" {
+		t.Fatal("explicit interactive_command ignored")
+	}
+}
+
+func TestCuratorAndConsultDefaults(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c, _, err := Load(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Limits.CurateEnabled() || c.Roles[RoleCurator].MaxTime.Duration == 0 {
+		t.Fatal("curator defaults")
+	}
+	if got := strings.Join(c.ArgsFor(RoleConsult), " "); got != "--tools=read,grep,glob,bash" {
+		t.Fatalf("consult args: %s", got)
+	}
+}

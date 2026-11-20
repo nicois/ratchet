@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -155,6 +156,36 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 	res.OutOfTime = res.TimedOut || (budget > 0 && res.Duration >= budget-budget/50)
 	fmt.Fprintf(logf, "### exit=%d timed_out=%v out_of_time=%v duration=%s\n", res.ExitCode, res.TimedOut, res.OutOfTime, res.Duration.Round(time.Second))
 	return res, nil
+}
+
+// RunInteractive runs the operator's consult session attached to the
+// terminal, with the interactive command template. Ctrl-C goes to the
+// harness, not to ratchet.
+func RunInteractive(cfg *config.Config, d TemplateData, wrap func([]string) ([]string, error)) error {
+	argv, err := InteractiveArgv(cfg, d, wrap)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = d.Workdir
+	cmd.Env = buildEnv(cfg, cfg.Roles[d.Role], d)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
+	return cmd.Run()
+}
+
+// InteractiveArgv renders (and wraps) the consult command line.
+func InteractiveArgv(cfg *config.Config, d TemplateData, wrap func([]string) ([]string, error)) ([]string, error) {
+	argv, err := Render(cfg.InteractiveCommandFor(), cfg.ArgsFor(d.Role), d)
+	if err != nil {
+		return nil, err
+	}
+	if wrap != nil {
+		return wrap(argv)
+	}
+	return argv, nil
 }
 
 func buildEnv(cfg *config.Config, role *config.Role, d TemplateData) []string {

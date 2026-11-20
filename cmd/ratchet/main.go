@@ -52,6 +52,11 @@ Usage:
                             show or set the risk at which a direction review
                             stops this run for a human (takes effect live)
   ratchet step-back         ask for a direction review before the next plan
+  ratchet curate            ask for a curation pass (tidy dead ends, resources
+                            and concerns) before the next plan
+  ratchet consult [--print] start an interactive, read-only agent session that
+                            explains the run's state and what to run next;
+                            --print shows the briefing and command instead
   ratchet abort [--reason TEXT]
   ratchet assets [list|rebuild]
                             list the run's assets and the shared catalog, or
@@ -100,6 +105,10 @@ func main() {
 		code, err = cmdThreshold(args)
 	case "step-back":
 		code, err = cmdStepBack(args)
+	case "curate":
+		code, err = cmdCurate(args)
+	case "consult":
+		code, err = cmdConsult(args)
 	case "resume":
 		code, err = cmdResume(args)
 	case "stop":
@@ -704,5 +713,49 @@ func cmdStepBack(args []string) (int, error) {
 		return exitError, err
 	}
 	fmt.Println("a direction review will run before the next planning round")
+	return exitOK, nil
+}
+
+func cmdCurate(args []string) (int, error) {
+	var c common
+	fs := newFlags("curate", &c)
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	if err := engine.UpdateSettings(r.P, func(s *engine.Settings) { s.CurateRequested = true }); err != nil {
+		return exitError, err
+	}
+	fmt.Println("a curation pass will run before the next planning round")
+	return exitOK, nil
+}
+
+// cmdConsult needs no lock: the session only reads the run.
+func cmdConsult(args []string) (int, error) {
+	var c common
+	fs := newFlags("consult", &c)
+	print := fs.Bool("print", false, "print the briefing path and command instead of starting the session")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	cons, err := r.PrepareConsult()
+	if err != nil {
+		return exitError, err
+	}
+	if *print {
+		fmt.Printf("briefing: %s\ncommand:  %s\n", cons.PromptFile, harness.ShellQuote(cons.Argv))
+		return exitOK, nil
+	}
+	fmt.Fprintf(os.Stderr, "ratchet: briefing %s\n", cons.PromptFile)
+	if err := cons.Run(); err != nil {
+		return exitError, err
+	}
 	return exitOK, nil
 }

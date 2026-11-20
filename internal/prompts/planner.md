@@ -21,7 +21,10 @@ Assets built by earlier runs of this repository (reusable): {{.CatalogFile}}
 {{.Notice}}
 {{end}}{{if .OpenConcerns}}## Open concerns (raised by earlier planners and reviewers)
 {{range .OpenConcerns}}- {{.}}
-{{end}}Take them into account. They are closed by the periodic direction review, not by you.
+{{end}}Take them into account. They are closed by the periodic reviews, not by you.
+{{end}}{{if .Hygiene}}## Clean-ups requested by the curator
+{{range .Hygiene}}- {{.}}
+{{end}}Fold them into this milestone if it touches those files; otherwise put them on the roadmap.
 {{end}}{{if .DirectionVerdict}}## Direction review (a fresh-eyes check of the whole run)
 A separate reviewer stepped back from the detail and judged the run's overall direction: {{.DirectionVerdict}}, risk {{.DirectionRisk}}. Full review: {{.DirectionFile}}
 {{if .DirectionInstruction}}Its instruction:

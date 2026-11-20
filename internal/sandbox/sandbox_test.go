@@ -59,3 +59,18 @@ func TestReadOnlyRoleWorktree(t *testing.T) {
 		t.Fatal("read-only role got a writable worktree")
 	}
 }
+
+func TestInteractiveKeepsTerminal(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/bwrap"); err != nil {
+		t.Skip("bwrap not installed")
+	}
+	cfg := config.Sandbox{Mode: config.SandboxBwrap}
+	got, _ := Wrap(cfg, Spec{Workdir: t.TempDir()}, []string{"omp"})
+	if !slices.Contains(got, "--new-session") {
+		t.Fatal("batch sessions must use --new-session")
+	}
+	got, _ = Wrap(cfg, Spec{Workdir: t.TempDir(), Interactive: true}, []string{"omp"})
+	if slices.Contains(got, "--new-session") {
+		t.Fatal("an interactive session needs the terminal")
+	}
+}
