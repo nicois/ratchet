@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/template"
 	"time"
@@ -85,7 +87,78 @@ type Result struct {
 	// harness that enforces the budget itself (omp --max-time) exits
 	// cleanly at the limit, so a zero exit code does not mean it finished.
 	OutOfTime bool
-	Duration  time.Duration
+	// Stalled means the watchdog stopped the agent: nothing it writes (its
+	// transcript, its log, its output files) changed for Watchdog.After.
+	Stalled  bool
+	Duration time.Duration
+	Start    time.Time
+}
+
+// Watchdog stops an agent that has gone quiet. It arms only once something
+// under Arm has been written - proof the harness records its session there -
+// so a harness that writes nowhere ratchet can see is never killed for
+// silence. Activity is any change under Arm or Paths.
+type Watchdog struct {
+	Arm   string
+	Paths []string
+	After time.Duration
+}
+
+// fingerprint summarises the size and modification time of everything
+// under the given paths.
+func fingerprint(paths ...string) (sum int64, any bool) {
+	for _, root := range paths {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if fi, err := d.Info(); err == nil && !d.IsDir() {
+				sum += fi.Size()*1_000_003 + fi.ModTime().UnixNano()
+				any = true
+			}
+			return nil
+		})
+	}
+	return sum, any
+}
+
+// watch cancels when the watched paths stop changing for w.After.
+func (w *Watchdog) watch(ctx context.Context, stalled *atomic.Bool, cancel func()) {
+	poll := w.After / 6
+	if poll > 30*time.Second {
+		poll = 30 * time.Second
+	}
+	if poll < 50*time.Millisecond {
+		poll = 50 * time.Millisecond
+	}
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	all := append([]string{w.Arm}, w.Paths...)
+	last, _ := fingerprint(all...)
+	changed := time.Now()
+	armed := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !armed {
+			if _, any := fingerprint(w.Arm); !any {
+				continue
+			}
+			armed = true
+		}
+		if fp, _ := fingerprint(all...); fp != last {
+			last, changed = fp, time.Now()
+			continue
+		}
+		if time.Since(changed) >= w.After {
+			stalled.Store(true)
+			cancel()
+			return
+		}
+	}
 }
 
 // Run executes the role. stdout and stderr go to logPath. The process gets
@@ -95,7 +168,9 @@ type Result struct {
 // written to it, each output line prefixed with "[role] ".
 //
 // wrap, if non-nil, transforms the rendered argv (e.g. into a sandbox).
-func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer, wrap func([]string) ([]string, error)) (*Result, error) {
+//
+// watch, if non-nil, stops the agent early when it goes quiet.
+func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer, wrap func([]string) ([]string, error), watch *Watchdog) (*Result, error) {
 	argv, err := Render(cfg.CommandFor(d.Role), cfg.ArgsFor(d.Role), d)
 	if err != nil {
 		return nil, err
@@ -108,6 +183,10 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 	deadline := time.Duration(d.MaxTimeSeconds)*time.Second + cfg.Limits.KillGrace.Duration
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	// The watchdog's own cancel, so a stall is not mistaken for the
+	// deadline or for ratchet being interrupted.
+	ctx, cancelStall := context.WithCancel(ctx)
+	defer cancelStall()
 
 	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -135,9 +214,15 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = 15 * time.Second
 
+	var stalled atomic.Bool
+	if watch != nil && watch.After > 0 {
+		wctx, stop := context.WithCancel(ctx)
+		defer stop()
+		go watch.watch(wctx, &stalled, cancelStall)
+	}
 	start := time.Now()
 	runErr := cmd.Run()
-	res := &Result{Argv: argv, Duration: time.Since(start)}
+	res := &Result{Argv: argv, Duration: time.Since(start), Start: start, Stalled: stalled.Load()}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		res.TimedOut = true
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -147,14 +232,17 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 	case runErr == nil:
 	case errors.As(runErr, &ee):
 		res.ExitCode = ee.ExitCode()
-	case res.TimedOut:
+	case res.TimedOut || res.Stalled:
 		res.ExitCode = -1
 	default:
 		return res, fmt.Errorf("starting %s: %w", argv[0], runErr)
 	}
 	budget := time.Duration(d.MaxTimeSeconds) * time.Second
 	res.OutOfTime = res.TimedOut || (budget > 0 && res.Duration >= budget-budget/50)
-	fmt.Fprintf(logf, "### exit=%d timed_out=%v out_of_time=%v duration=%s\n", res.ExitCode, res.TimedOut, res.OutOfTime, res.Duration.Round(time.Second))
+	if res.Stalled {
+		fmt.Fprintf(logf, "### ratchet stopped the agent: nothing it writes changed for %s\n", watch.After)
+	}
+	fmt.Fprintf(logf, "### exit=%d timed_out=%v out_of_time=%v stalled=%v duration=%s\n", res.ExitCode, res.TimedOut, res.OutOfTime, res.Stalled, res.Duration.Round(time.Second))
 	return res, nil
 }
 

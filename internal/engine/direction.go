@@ -155,7 +155,7 @@ func (r *Run) milestoneSummary() []string {
 			if i := strings.Index(e.Detail, "]"); strings.HasPrefix(e.Detail, "[") && i > 0 {
 				m.kind = e.Detail[1:i]
 			}
-		case "worked":
+		case "worked", "stuck":
 			m.attempts++
 		case "accepted", "rejected", "respec", "declined", "abandoned", "blocked", "continued", "escalated", "complete", "done-refuted":
 			m.outcome = e.Event

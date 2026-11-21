@@ -41,7 +41,13 @@ const ExtraArgsMarker = "{{.ExtraArgs}}"
 // Duration is a time.Duration that unmarshals from strings like "30m".
 type Duration struct{ time.Duration }
 
+// UnmarshalYAML accepts a Go duration, or "off" (stored as -1) where a
+// limit can be disabled.
 func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	if n.Value == "off" {
+		d.Duration = -1
+		return nil
+	}
 	v, err := time.ParseDuration(n.Value)
 	if err != nil {
 		return fmt.Errorf("line %d: %w", n.Line, err)
@@ -121,6 +127,12 @@ type Limits struct {
 	MaxFileBytes          int64    `yaml:"max_file_bytes"`          // files above this in a code change are flagged
 	MaxConsecutiveBlocked int      `yaml:"max_consecutive_blocked"` // blocked attempts with no acceptance before escalating
 	MaxDeliverables       int      `yaml:"max_deliverables"`        // list items allowed under a spec's ## Deliverable
+	// StallAfter stops an agent when nothing it writes (its session
+	// transcript, log or output files) has changed for this long; "off"
+	// disables it. A stopped worker is retried once (MaxStuckRetries), as is
+	// one whose transcript shows a loop.
+	StallAfter      Duration `yaml:"stall_after"`
+	MaxStuckRetries int      `yaml:"max_stuck_retries"`
 	// DirectionEvery is how many planning rounds pass between direction
 	// reviews (a fresh-eyes check of the whole run); 0 disables them.
 	DirectionEvery *int `yaml:"direction_every,omitempty"`
@@ -134,7 +146,14 @@ type Limits struct {
 	FallbackHoldMax int `yaml:"fallback_hold_max"`
 	// Curate runs the curator after each direction review (default true).
 	Curate *bool `yaml:"curate,omitempty"`
+	// RedGreen runs each planned milestone's checks before the work and
+	// sends the spec back if one already passes without a `# green: <why>`
+	// justification (default true).
+	RedGreen *bool `yaml:"red_green,omitempty"`
 }
+
+// RedGreenEnabled is RedGreen with its default applied.
+func (l Limits) RedGreenEnabled() bool { return l.RedGreen == nil || *l.RedGreen }
 
 // CurateEnabled is Curate with its default applied.
 func (l Limits) CurateEnabled() bool { return l.Curate == nil || *l.Curate }
@@ -225,6 +244,8 @@ func Default() *Config {
 			MaxFileBytes:          1 << 20,
 			MaxConsecutiveBlocked: 3,
 			MaxDeliverables:       3,
+			StallAfter:            Duration{30 * time.Minute},
+			MaxStuckRetries:       1,
 			DirectionEscalateAt:   "blocker",
 			FallbackHoldMax:       8,
 		},
@@ -393,6 +414,10 @@ func (c *Config) merge(b []byte) error {
 	setInt(&c.Limits.MaxConsecutiveBlocked, l.MaxConsecutiveBlocked)
 	setInt(&c.Limits.MaxDeliverables, l.MaxDeliverables)
 	setInt(&c.Limits.FallbackHoldMax, l.FallbackHoldMax)
+	setInt(&c.Limits.MaxStuckRetries, l.MaxStuckRetries)
+	if l.StallAfter.Duration != 0 {
+		c.Limits.StallAfter = l.StallAfter
+	}
 	if l.DirectionEvery != nil {
 		c.Limits.DirectionEvery = l.DirectionEvery
 	}
@@ -401,6 +426,9 @@ func (c *Config) merge(b []byte) error {
 	}
 	if l.Curate != nil {
 		c.Limits.Curate = l.Curate
+	}
+	if l.RedGreen != nil {
+		c.Limits.RedGreen = l.RedGreen
 	}
 	if l.CheckTimeout.Duration != 0 {
 		c.Limits.CheckTimeout = l.CheckTimeout

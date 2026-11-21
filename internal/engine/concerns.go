@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nicois/ratchet/internal/config"
@@ -26,11 +27,14 @@ const (
 // cannot express. Concerns stay open until a direction review or the
 // curator closes them; one at or above the run's threshold stops the run.
 type Concern struct {
-	ID          int       `json:"id"`
-	Role        string    `json:"role"`
-	Milestone   int       `json:"milestone"`
-	Attempt     int       `json:"attempt"`
-	Level       string    `json:"level"`
+	ID        int    `json:"id"`
+	Role      string `json:"role"`
+	Milestone int    `json:"milestone"`
+	Attempt   int    `json:"attempt"`
+	Level     string `json:"level"`
+	// Goal marks a concern about the goal itself: always a blocker, and
+	// closed only by a direction review, the curator, or a human's resume.
+	Goal        bool      `json:"goal,omitempty"`
 	Disposition string    `json:"disposition,omitempty"` // low concerns only: fix-now|fix-if-touched|note-only
 	Text        string    `json:"text"`
 	Raised      time.Time `json:"raised"`
@@ -41,6 +45,9 @@ type Concern struct {
 
 func (c Concern) Line() string {
 	tag := c.Level
+	if c.Goal {
+		tag = "goal, " + tag
+	}
 	if c.Disposition != "" {
 		tag += " " + c.Disposition
 	}
@@ -114,11 +121,15 @@ func (r *Run) raiseConcerns(role, out string) error {
 	}
 	for _, it := range items {
 		c := Concern{ID: next, Role: role, Milestone: r.S.Milestone, Attempt: r.S.Attempt,
-			Level: it.Level, Disposition: it.Disposition, Text: it.Text, Raised: time.Now().UTC(), Status: ConcernOpen}
+			Level: it.Level, Goal: it.Goal, Disposition: it.Disposition, Text: it.Text, Raised: time.Now().UTC(), Status: ConcernOpen}
 		next++
 		cs = append(cs, c)
 		r.raised = append(r.raised, c)
-		r.ledger("concern", fmt.Sprintf("C%d [%s] from the %s: %s", c.ID, c.Level, role, c.Text))
+		tag := c.Level
+		if c.Goal {
+			tag = "goal, " + tag
+		}
+		r.ledger("concern", fmt.Sprintf("C%d [%s] from the %s: %s", c.ID, tag, role, c.Text))
 	}
 	return r.saveConcerns(cs)
 }
@@ -143,7 +154,13 @@ func (r *Run) escalateOnConcerns() error {
 		if c.Role == config.RoleReviewer && r.S.Phase == PhaseWork && r.S.PrevAttempt == 0 {
 			replan, hint = true, "re-plans the milestone (`--phase work` would retry the same spec)"
 		}
-		if err := r.escalate(fmt.Sprintf("the %s raised concern C%d at risk %s (threshold %s): %s. Review it (`ratchet status`, or `ratchet consult`), then `ratchet resume [--note \"...\"]`, which %s, or change the bar with `ratchet threshold`",
+		if c.Goal {
+			r.S.GoalRuling = []int{c.ID}
+			if err := r.escalate(fmt.Sprintf("the %s raised goal-level concern C%d, which questions the goal itself: %s. Only you can settle it: decide how the goal should be read (or change GOAL.md's intent through a new run), then `ratchet resume --note \"<your ruling>\"`, which %s and closes C%d with your note as the ruling, or `ratchet abort`",
+				c.Role, c.ID, truncate(oneLine(c.Text), 400), hint, c.ID)); err != nil {
+				return err
+			}
+		} else if err := r.escalate(fmt.Sprintf("the %s raised concern C%d at risk %s (threshold %s): %s. Review it (`ratchet status`, or `ratchet consult`), then `ratchet resume [--note \"...\"]`, which %s, or change the bar with `ratchet threshold`",
 			c.Role, c.ID, c.Level, threshold, truncate(oneLine(c.Text), 300), hint)); err != nil {
 			return err
 		}
@@ -177,4 +194,62 @@ func (r *Run) closeConcerns(by string, rulings map[int]string) ([]int, error) {
 		return nil, nil
 	}
 	return closed, r.saveConcerns(cs)
+}
+
+// openGoalConcerns are the goal-level concerns no one has settled.
+func (r *Run) openGoalConcerns() []Concern {
+	var out []Concern
+	for _, c := range r.openConcerns() {
+		if c.Goal {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// holdCompletion stops a run whose planner declared the goal met while a
+// goal-level concern is open: "done" would rest on a reading of the goal a
+// human has not agreed to. It reports whether it stopped the run.
+func (r *Run) holdCompletion() (bool, error) {
+	gs := r.openGoalConcerns()
+	if len(gs) == 0 || !risk.Reaches("blocker", r.EscalateAt()) {
+		return false, nil
+	}
+	var ids, lines []string
+	r.S.GoalRuling = nil
+	for _, c := range gs {
+		ids = append(ids, fmt.Sprintf("C%d", c.ID))
+		lines = append(lines, truncate(oneLine(c.Line()), 300))
+		r.S.GoalRuling = append(r.S.GoalRuling, c.ID)
+	}
+	err := r.escalate(fmt.Sprintf("the planner declared the goal met and its checks pass, but goal-level concern(s) %s are open, so \"done\" rests on a reading of the goal you have not agreed to: %s. Read the planner's case (%s); if you accept that reading, `ratchet resume --note \"<your ruling>\"` closes them and the next planner can declare done again; otherwise give it the reading you want, or `ratchet abort`",
+		strings.Join(ids, ", "), strings.Join(lines, " | "), r.P.Done()))
+	return true, err
+}
+
+// ruleOnGoalConcerns closes the goal concerns a stop asked the human to
+// settle, with the human's resume note as the ruling.
+func (r *Run) ruleOnGoalConcerns(note string) error {
+	if len(r.S.GoalRuling) == 0 {
+		return nil
+	}
+	ruling := strings.TrimSpace(note)
+	if ruling == "" {
+		ruling = "resumed without a note: the current reading stands"
+	}
+	rulings := map[int]string{}
+	var ids []string
+	for _, id := range r.S.GoalRuling {
+		rulings[id] = "human ruling: " + ruling
+		ids = append(ids, fmt.Sprintf("C%d", id))
+	}
+	closed, err := r.closeConcerns("the human (resume)", rulings)
+	if err != nil {
+		return err
+	}
+	r.S.GoalRuling = nil
+	if len(closed) > 0 {
+		r.S.Notice = strings.TrimSpace(r.S.Notice + fmt.Sprintf("\nA human ruled on goal-level concern(s) %s: %s. Plan by that reading, and do not raise the same issue again.", strings.Join(ids, ", "), ruling))
+	}
+	return nil
 }

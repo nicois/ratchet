@@ -20,12 +20,25 @@ type Flag struct {
 }
 
 // changeFlags inspects the candidate (notch..HEAD) of a code milestone.
-func changeFlags(workdir, notch string, allowed []string, maxBytes int64) ([]Flag, error) {
+// named are files the spec names as its output (spec.Milestone.NamedPaths).
+func changeFlags(workdir, notch string, allowed, named []string, maxBytes int64) ([]Flag, error) {
 	cs, err := gitx.Changes(workdir, notch, "HEAD")
 	if err != nil {
 		return nil, err
 	}
 	var fs []Flag
+	for _, p := range named {
+		touched := false
+		for _, c := range cs {
+			if c.Path == p || strings.HasPrefix(c.Path, p+"/") {
+				touched = true
+				break
+			}
+		}
+		if !touched {
+			fs = append(fs, Flag{p, "named in the spec (## Deliverable or ## Allowed paths) but not changed: confirm the deliverable really did not need it"})
+		}
+	}
 	for _, c := range cs {
 		if len(allowed) > 0 && !pathAllowed(c.Path, allowed) {
 			fs = append(fs, Flag{c.Path, fmt.Sprintf("outside the spec's Allowed paths (%s)", strings.Join(allowed, ", "))})

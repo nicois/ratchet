@@ -53,6 +53,16 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
+  # goalconcern: the first planner questions the goal; goaldone: the planner
+  # declares done while questioning it. Neither repeats once a human ruled.
+  if ! grep -q 'A human ruled on goal-level' "$RATCHET_PROMPT_FILE"; then
+    if [ "$mode" = goalconcern ] && [ "$RATCHET_MILESTONE" = 1 ]; then
+      printf -- '- goal: the definition of done cannot say whether a trailing newline counts. Evidence: GOAL.md\n' > "$od/CONCERNS.md"
+    fi
+    if [ "$mode" = goaldone ] && grep -qx hi "$wd/hello.txt" 2>/dev/null; then
+      printf -- '- goal: done rests on reading "contains hi" as the whole file. Evidence: GOAL.md\n' > "$od/CONCERNS.md"
+    fi
+  fi
   if [ "$mode" = concern ] && [ "$RATCHET_MILESTONE" = 1 ]; then
     printf -- '- low: the goal does not say whether hello.txt may have a trailing newline. Evidence: GOAL.md\n' > "$od/CONCERNS.md"
   fi
@@ -141,6 +151,18 @@ S
     echo "hello.txt exists and contains hi" > "$od/DONE.md"
     exit 0
   fi
+  if [ "$mode" = alreadygreen ]; then
+    # The first spec has a check that passes before any work; told so, the
+    # planner justifies it as a regression guard.
+    guard="test -s README"
+    if grep -q 'already PASS' "$RATCHET_PROMPT_FILE"; then guard="test -s README  # green: the base file must survive"; fi
+    printf '# Create hello.txt\n\n## Objective\nhi\n\n## Deliverable\nhello.txt\n\n## Out of scope\n- x\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n%s\n```\n' "$guard" > "$out"
+    exit 0
+  fi
+  if [ "$mode" = untouched ]; then
+    printf '# Create hello.txt\n\n## Objective\nhi\n\n## Deliverable\n- `hello.txt`, with a line in `NOTES.md`\n\n## Out of scope\n- x\n\n## Allowed paths\n- hello.txt\n- NOTES.md\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n```\n' > "$out"
+    exit 0
+  fi
   if [ "$mode" = bigspec ] && ! grep -q 'Deliverable lists' "$RATCHET_PROMPT_FILE"; then
     printf '# Everything at once\n\n## Objective\nall\n\n## Deliverable\n- a\n- b\n  - nested detail, not counted\n- c\n- d\n\n## Out of scope\n- x\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n```\n' > "$out"
     exit 0
@@ -168,6 +190,15 @@ S
   ;;
 worker)
   if [ "$mode" = toobig ]; then sleep 2.2; exit 0; fi
+  # stall: the first attempt goes quiet (the watchdog stops it); loop: the
+  # first attempt repeats one tool call until its budget runs out.
+  if [ "$mode" = stall ] && [ "$RATCHET_ATTEMPT" = 1 ]; then echo partial > "$wd/stalled.txt"; sleep 30; exit 0; fi
+  if [ "$mode" = loop ] && [ "$RATCHET_ATTEMPT" = 1 ]; then
+    for i in 1 2 3 4 5 6; do
+      printf '{"type":"message","timestamp":"%s","message":{"role":"assistant","content":[{"type":"thinking","thinking":"check again"},{"type":"toolCall","name":"bash","arguments":{"command":"ls disasm"}}]}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" >> "$RATCHET_SESSION_DIR/s.jsonl"
+    done
+    sleep 2.2; exit 0
+  fi
   case $mode in asset|assetsb|block|alwaysblock) assetlike=1 ;; *) assetlike= ;; esac
   if [ -n "$assetlike" ]; then
     if grep -q 'This is an ASSET milestone' "$RATCHET_PROMPT_FILE"; then

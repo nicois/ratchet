@@ -62,6 +62,14 @@ type State struct {
 	ChecksPassed   bool   `json:"checks_passed"`
 	// WorkerOutOfTime records that the latest worker used its whole budget.
 	WorkerOutOfTime bool `json:"worker_out_of_time,omitempty"`
+	// StuckRetries counts this milestone's attempts retried because the
+	// worker stalled or looped; WorkerNotice is the next worker's note
+	// about it. WorkerTrace/WorkerTraceVerdict summarise the latest
+	// unfinished worker's session for the planner (see package trace).
+	StuckRetries       int    `json:"stuck_retries,omitempty"`
+	WorkerNotice       string `json:"worker_notice,omitempty"`
+	WorkerTrace        string `json:"worker_trace,omitempty"`
+	WorkerTraceVerdict string `json:"worker_trace_verdict,omitempty"`
 	// Asset milestones (MilestoneKind == "asset").
 	MilestoneKind       string `json:"milestone_kind,omitempty"`
 	MilestoneAsset      string `json:"milestone_asset,omitempty"`
@@ -80,6 +88,9 @@ type State struct {
 	// ResumeReplans makes a plain `resume` re-plan instead of returning to
 	// ResumePhase (set when retrying the in-flight spec would be pointless).
 	ResumeReplans bool `json:"resume_replans,omitempty"`
+	// GoalRuling lists the goal-level concerns a stop asked the human to
+	// settle; the next resume closes them with its note as the ruling.
+	GoalRuling []int `json:"goal_ruling,omitempty"`
 	// Declined marks a stop caused by an agent's refusal.
 	Declined bool `json:"declined,omitempty"`
 	// Fallback holds, per role, while it uses the fallback model.
@@ -157,6 +168,7 @@ func (p Paths) Checks(n, a int) string  { return filepath.Join(p.AttemptDir(n, a
 func (p Paths) Diff(n, a int) string    { return filepath.Join(p.AttemptDir(n, a), "diff.patch") }
 func (p Paths) Review(n, a int) string  { return filepath.Join(p.AttemptDir(n, a), "review.md") }
 func (p Paths) Flags(n, a int) string   { return filepath.Join(p.AttemptDir(n, a), "flags.md") }
+func (p Paths) Trace(n, a int) string   { return filepath.Join(p.AttemptDir(n, a), "trace.md") }
 func (p Paths) Blocked(n, a int) string { return filepath.Join(p.AttemptDir(n, a), "BLOCKED.md") }
 func (p Paths) PlanEscalation(n int) string {
 	return filepath.Join(p.MilestoneDir(n), "ESCALATE.md")

@@ -34,6 +34,10 @@ type Milestone struct {
 	// Deliverables is the number of list items under ## Deliverable (0 if
 	// it is prose), used to enforce "one deliverable per milestone".
 	Deliverables int
+	// NamedPaths are the specific files the spec names as its output:
+	// backticked paths under ## Deliverable and glob-free Allowed paths.
+	// One the change leaves untouched is flagged to the reviewer.
+	NamedPaths []string
 }
 
 var listItemRE = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+\S`)
@@ -70,6 +74,7 @@ func ParseMilestone(text string) (*Milestone, error) {
 		errs = append(errs, "no check commands: put at least one shell command in a ```checks fenced block under ## Checks")
 	}
 	errs = append(errs, GitProblems(m.Checks, secs["steps"])...)
+	errs = append(errs, CheckProblems(m.Checks)...)
 	m.Kind = KindCode
 	if kind, ok := secs["kind"]; ok {
 		k := strings.ToLower(firstNonEmpty(kind))
@@ -96,10 +101,50 @@ func ParseMilestone(text string) (*Milestone, error) {
 			m.AllowedPaths = append(m.AllowedPaths, l)
 		}
 	}
+	m.NamedPaths = namedPaths(secs["deliverable"], m.AllowedPaths)
 	if len(errs) > 0 {
 		return m, errors.New(strings.Join(errs, "; "))
 	}
 	return m, nil
+}
+
+var backtickRE = regexp.MustCompile("`([^`\\s]+)`")
+
+// pathLikeRE is a relative path with a directory or a file extension.
+var pathLikeRE = regexp.MustCompile(`^(?:[\w.-]+/)*[\w-][\w.-]*(?:/|\.[A-Za-z][A-Za-z0-9]{0,5})$`)
+
+func namedPaths(deliverable string, allowed []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimPrefix(p, "./")
+		if p == "" || seen[p] || strings.ContainsAny(p, "*?[$") || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "-") || !pathLikeRE.MatchString(p) {
+			return
+		}
+		seen[p] = true
+		out = append(out, strings.TrimSuffix(p, "/"))
+	}
+	for _, m := range backtickRE.FindAllStringSubmatch(deliverable, -1) {
+		add(strings.TrimRight(m[1], ":,;"))
+	}
+	for _, a := range allowed {
+		if !strings.HasSuffix(a, "/") {
+			add(a)
+		}
+	}
+	return out
+}
+
+var greenRE = regexp.MustCompile(`\s#\s*green:\s*(\S.*)$`)
+
+// GreenReason returns the justification on a check line ending
+// "# green: <why>", which marks a check that is meant to pass before the
+// work too (e.g. a regression guard), or "".
+func GreenReason(check string) string {
+	if m := greenRE.FindStringSubmatch(check); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
 }
 
 // Section returns the body of a "## name" section (case-insensitive), or "".
@@ -343,7 +388,10 @@ func ParseDirection(text string) (*Direction, error) {
 
 // ConcernItem is one concern a role raised in its CONCERNS.md.
 type ConcernItem struct {
-	Level       string // a risk.Levels entry
+	Level string // a risk.Levels entry
+	// Goal marks a concern about the goal itself (written `- goal: ...`):
+	// its Level is always blocker, because only a human can settle it.
+	Goal        bool
 	Disposition string // for a low concern only: fix-now|fix-if-touched|note-only (empty = note-only)
 	Text        string // the concern and its evidence
 }
@@ -360,7 +408,7 @@ var evidenceRE = regexp.MustCompile(`(?i)\bevidence\s*:\s*\S`)
 
 var noneRE = regexp.MustCompile(`(?i)^(?:[-*+]\s*)?\(?\s*none\b`)
 
-var concernRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])\s*\**\s*\[?\s*(low|medium|high|blocker)\s*\]?\s*(?:\(\s*(fix-now|fix-if-touched|note-only)\s*\))?\s*\**\s*[:\-–—]\s*(\S.*)$`)
+var concernRE = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])\s*\**\s*\[?\s*(low|medium|high|blocker|goal)\s*\]?\s*(?:\(\s*(fix-now|fix-if-touched|note-only)\s*\))?\s*\**\s*[:\-–—]\s*(\S.*)$`)
 
 // ParseConcerns reads a CONCERNS.md: list items of the form
 // "- <level>: <concern>. Evidence: <...>". A file that only says "none"
@@ -374,7 +422,11 @@ func ParseConcerns(text string, max int) ([]ConcernItem, error) {
 			continue
 		}
 		if m := concernRE.FindStringSubmatch(t); m != nil {
-			out = append(out, ConcernItem{Level: strings.ToLower(m[1]), Disposition: strings.ToLower(m[2]), Text: strings.TrimSpace(m[3])})
+			it := ConcernItem{Level: strings.ToLower(m[1]), Disposition: strings.ToLower(m[2]), Text: strings.TrimSpace(m[3])}
+			if it.Level == "goal" {
+				it.Level, it.Goal = "blocker", true
+			}
+			out = append(out, it)
 			continue
 		}
 		if listItemRE.MatchString(t) {
@@ -386,7 +438,7 @@ func ParseConcerns(text string, max int) ([]ConcernItem, error) {
 	}
 	var errs []string
 	for _, b := range bad {
-		errs = append(errs, fmt.Sprintf("CONCERNS.md item %q must look like `- <%s>: <concern>. Evidence: <...>`", truncateRunes(b, 80), strings.Join(risk.Levels, "|")))
+		errs = append(errs, fmt.Sprintf("CONCERNS.md item %q must look like `- <%s|goal>: <concern>. Evidence: <...>`", truncateRunes(b, 80), strings.Join(risk.Levels, "|")))
 	}
 	if len(out) > max {
 		errs = append(errs, fmt.Sprintf("CONCERNS.md lists %d concerns; at most %d. Keep only the most important", len(out), max))

@@ -256,6 +256,20 @@ checked. Each becomes an open concern in `<run>/concerns.json`:
   happens after the step's own verdict is applied, so resuming carries on
   from there.
 
+A **goal-level** concern (`- goal: …`) questions the goal itself: a
+definition-of-done item that cannot be met or checked as written, evidence
+that contradicts the goal's premise, or an ambiguity that changes what "done"
+means. It is always recorded as a blocker, because only a human can settle it:
+
+- the run stops as soon as it is raised;
+- a planner that declares the goal met while one is open does not complete:
+  the run stops for a human instead, even though the goal checks pass;
+- `ratchet resume --note "<ruling>"` is the ruling. It closes the goal
+  concerns that caused the stop, with the note as the reason, and tells the
+  next planner to plan by that reading and not to raise the issue again.
+
+A threshold of `never` still disables all of this.
+
 The planner's `ESCALATE.md`, for needs that stop it planning at all, is
 unchanged.
 
@@ -336,6 +350,19 @@ each one.
 
 - **Checks are run by ratchet**, not reported by agents. A reviewer `accept` with
   failing checks is overridden to `reject`.
+- **Red/green checks**: when a spec is written, ratchet runs its checks against
+  the tree as it stands, before any worker starts. A check that already passes
+  cannot show that the work was done, so the spec goes back to the planner,
+  unless that line ends with `# green: <why red is not feasible>` (for
+  example, a regression guard that must stay passing). The results are kept in
+  `milestones/NNN/checks-before.md` for the reviewer. `red_green: false` turns
+  this off.
+- **Checks that cannot pass are caught early**: a `grep` without `-E` given ERE
+  syntax (`{4}`, `|`, `[0-9]+`) treats it as literal text and can never match.
+  Such checks are refused, in specs and in goals.
+- **Named outputs are checked**: a file the spec names (backticked under
+  `## Deliverable`, or a glob-free `## Allowed paths` entry) that the change
+  does not touch is flagged to the reviewer.
 - **Roles write only their own output directory**; ratchet validates it before
   anything reaches the run state, so agents cannot corrupt `state.json`, the
   ledger or `STATE.md`.
@@ -363,6 +390,30 @@ each one.
   `max_consecutive_blocked` blocked attempts without an acceptance escalate too.
 - **Timeboxes**: each role's `max_time` is passed to the harness and enforced by
   killing the process group after `kill_grace`.
+- **Stuck agents**: an agent is stopped when nothing it writes (its session
+  transcript, its log, its output files) has changed for `stall_after`
+  (default 30m). The watchdog arms only once the harness has written to the
+  session directory, so a harness that keeps its transcript elsewhere is never
+  stopped for being quiet. After a worker that did not finish, ratchet reads
+  its transcript (`milestones/NNN/attempt-K/trace.md`):
+  - **a loop** (the second half of a reasoning block mostly repeating
+    8-word sequences, or the same tool call 4+ times in a row): the same spec
+    is retried with a note to the new worker, up to `max_stuck_retries` (default
+    1; -1 disables). A watchdog stop is retried the same way.
+  - **deliberation** (a third or more of the attempt spent in silences of 5
+    minutes or more, which is how long silent reasoning shows): the milestone
+    is too big to hold at once. It goes back to the planner, which is told how
+    the worker spent its time and to make each step's output small enough to
+    write early.
+
+  Transcripts are read from the session directory: omp's JSONL, or any JSONL
+  with `message.content` thinking/text and `toolCall`/`tool_use` items. A
+  message is only written when it ends, so a long think is invisible until it
+  stops. That is why a live stall check uses a generous limit, and the finer
+  diagnosis happens afterwards.
+- **Open questions are surfaced**: `ratchet confirm` warns when the goal's
+  `## Open questions` still has items: agents will not ask, they follow the
+  stated defaults. The confirmation and the round-up record which were open.
 
 ## Signals and stopping
 
@@ -423,6 +474,9 @@ limits:
   curate: true                # curation pass after each direction review
   fallback_hold_max: 8        # most milestones a role stays on its fallback model
   max_deliverables: 3         # list items allowed under a spec's ## Deliverable
+  red_green: true             # checks must fail before the work (or say `# green: why`)
+  stall_after: 30m            # stop an agent that writes nothing for this long; off = never
+  max_stuck_retries: 1        # retries of a spec whose worker stalled or looped; -1 = none
   max_state_lines: 80
   check_timeout: 10m
   kill_grace: 2m

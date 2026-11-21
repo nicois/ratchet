@@ -38,6 +38,8 @@ type Run struct {
 	// lastFallback records whether the latest invocation used the
 	// fallback model.
 	lastFallback bool
+	// redReport holds the latest planned spec's before-work check results.
+	redReport string
 }
 
 // ErrStopped is returned by Loop when the run reaches a phase needing a human
@@ -233,8 +235,34 @@ func (r *Run) Confirm() error {
 	}
 	r.S.GoalHash = fileHash(r.P.Goal())
 	r.S.Phase = PhasePlan
-	r.ledger("confirmed", "goal locked")
+	detail := "goal locked"
+	if qs := r.OpenQuestions(); len(qs) > 0 {
+		detail += fmt.Sprintf("; %d open question(s) left in it, so the run follows the goal's stated defaults", len(qs))
+	}
+	r.ledger("confirmed", detail)
 	return r.save()
+}
+
+// OpenQuestions lists the items under GOAL.md's "## Open questions" that
+// still read as questions (not "none"). Confirming a goal with open
+// questions means the run proceeds on whatever defaults they state.
+func (r *Run) OpenQuestions() []string {
+	var out []string
+	for _, l := range strings.Split(spec.Section(readFile(r.P.Goal()), "open questions"), "\n") {
+		t := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "-*+ "))
+		switch strings.ToLower(strings.TrimRight(t, ".")) {
+		case "", "none", "n/a", "no", "nothing":
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(l), "-") || strings.HasPrefix(strings.TrimSpace(l), "*") || strings.HasPrefix(strings.TrimSpace(l), "+") {
+			out = append(out, t)
+		} else if len(out) > 0 {
+			out[len(out)-1] += " " + t // continuation of the previous item
+		} else {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func validateGoal(text string) error {
@@ -250,6 +278,7 @@ func validateGoal(text string) error {
 		errs = append(errs, "no goal check commands in a ```checks block under ## Definition of done")
 	}
 	errs = append(errs, spec.GitProblems(checks, "")...)
+	errs = append(errs, spec.CheckProblems(checks)...)
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}
@@ -273,6 +302,9 @@ func (r *Run) Resume(phase Phase, note string) error {
 	if target == PhasePlan && inFlight && r.S.Phase == PhaseEscalated {
 		r.S.Notice = strings.TrimSpace(r.S.Notice + fmt.Sprintf("\nMilestone %03d (%q) was halted for a human and is superseded by this planning round: re-issue it (fixed) or plan something else. Its spec: %s. Why it stopped: %s",
 			r.S.Milestone, r.S.MilestoneTitle, r.P.Spec(r.S.Milestone), truncate(oneLine(r.S.EscalationReason), 600)))
+	}
+	if err := r.ruleOnGoalConcerns(note); err != nil {
+		return err
 	}
 	r.S.Phase = target
 	r.S.EscalationReason = ""
@@ -490,6 +522,7 @@ type promptData struct {
 	AssetsDir, AssetsList, CatalogFile string
 	AssetName                          string // set for an asset milestone
 	OutRecipe, OutPurpose, FlagsFile   string
+	RedChecksFile                      string // the checks as run before the work
 	OutBlocked, OutEscalate            string
 	RecipeMinutes, MaxDeliverables     int
 	RoadmapFile, OutRoadmap            string
@@ -539,6 +572,7 @@ func (r *Run) baseData() promptData {
 		AssetsList:      r.assetsList(),
 		CatalogFile:     r.store().CatalogPath(),
 		FlagsFile:       r.P.Flags(n, a),
+		RedChecksFile:   r.P.RedChecks(n),
 		RecipeMinutes:   int(r.Cfg.Limits.RecipeTimeout.Minutes()),
 		MaxDeliverables: r.Cfg.Limits.MaxDeliverables,
 		RoadmapFile:     r.P.Roadmap(),
@@ -733,9 +767,16 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	}
 	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
 	r.logf("running %s (m%03d a%d, budget %s%s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration, model)
-	res, err := harness.Run(ctx, cfg, td, log, r.Verbose, wrap)
+	var watch *harness.Watchdog
+	if after := r.Cfg.Limits.StallAfter.Duration; after > 0 {
+		watch = &harness.Watchdog{Arm: td.SessionDir, Paths: []string{log, d.OutDir}, After: after}
+	}
+	res, err := harness.Run(ctx, cfg, td, log, r.Verbose, wrap, watch)
 	if err != nil {
 		return nil, err
+	}
+	if res.Stalled {
+		r.logf("%s stopped: nothing it writes changed for %s", role, r.Cfg.Limits.StallAfter.Duration)
 	}
 	if res.ExitCode != 0 || res.TimedOut {
 		r.logf("%s exited %d (timed out: %v); see %s", role, res.ExitCode, res.TimedOut, log)
@@ -772,8 +813,8 @@ func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d pr
 		if verr = validate(out); verr == nil {
 			return out, nil
 		}
-		if res.OutOfTime || res.TimedOut {
-			verr = fmt.Errorf("you were STOPPED for running out of time before your files were complete. "+
+		if res.OutOfTime || res.TimedOut || res.Stalled {
+			verr = fmt.Errorf("you were STOPPED for running out of time (or for making no progress) before your files were complete. "+
 				"Whatever you wrote is still in %s. Complete and fix those files FIRST, within your first few minutes, "+
 				"before any further reading or investigation. Problems found: %w", out, verr)
 		}
@@ -891,6 +932,8 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	r.discardCandidate()
 	r.S.MilestoneKind, r.S.MilestoneAsset = "", ""
 	r.S.WorkerOutOfTime = false
+	r.S.StuckRetries, r.S.WorkerNotice = 0, ""
+	r.S.WorkerTrace, r.S.WorkerTraceVerdict = "", ""
 	_ = os.Remove(r.P.Done())
 	_ = os.Remove(r.P.Spec(r.S.Milestone))
 	d := r.baseData()
@@ -929,6 +972,11 @@ func (r *Run) stepPlan(ctx context.Context) error {
 				}
 			}
 			parsed = m
+		}
+		if len(errs) == 0 && parsed != nil {
+			if err := r.redFirst(ctx, parsed); err != nil {
+				errs = append(errs, err.Error())
+			}
 		}
 		if len(errs) > 0 {
 			return errors.New(strings.Join(errs, "; "))
@@ -970,6 +1018,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	if parsed == nil {
 		return r.verifyDone(ctx)
 	}
+	r.saveRedReport(r.S.Milestone)
 	r.S.MilestoneTitle = parsed.Title
 	r.S.MilestoneKind, r.S.MilestoneAsset = parsed.Kind, parsed.Asset
 	r.S.Attempt = 1
@@ -995,6 +1044,9 @@ func (r *Run) verifyDone(ctx context.Context) error {
 		r.S.Notice = fmt.Sprintf("You claimed the goal is done, but these goal checks failed: %s. Full output: %s", failedSummary(rs), r.P.GoalChecks())
 		r.ledger("done-refuted", r.S.Notice)
 		return r.save()
+	}
+	if held, err := r.holdCompletion(); held || err != nil {
+		return err
 	}
 	r.S.Phase = PhaseComplete
 	r.ledger("complete", readFile(r.P.Done()))
@@ -1025,6 +1077,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	d.Feedback = r.S.WorkerNotice
 	res, err := r.invoke(ctx, config.RoleWorker, r.P.Prompt(n, a, config.RoleWorker), d)
 	if err != nil {
 		return err
@@ -1032,12 +1085,16 @@ func (r *Run) stepWork(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	r.S.WorkerNotice = ""
 	r.guardReadOnly(config.RoleWorker)
 	if err := r.checkDeclined(config.RoleWorker, out); err != nil {
 		return err
 	}
 	if nonEmpty(filepath.Join(out, outBlocked)) {
 		return r.block(out)
+	}
+	if retried, err := r.judgeUnfinished(res); retried || err != nil {
+		return err
 	}
 	if err := collect(out, map[string]string{outHandoff: r.P.Handoff(n, a), outRecipe: r.P.Recipe(n, a), outPurpose: r.P.Purpose(n, a)}); err != nil {
 		return err
@@ -1057,6 +1114,9 @@ func (r *Run) stepWork(ctx context.Context) error {
 	r.S.Phase = PhaseCheck
 	r.S.WorkerOutOfTime = res.OutOfTime
 	detail := fmt.Sprintf("exit=%d out_of_time=%v killed=%v duration=%s", res.ExitCode, res.OutOfTime, res.TimedOut, res.Duration.Round(time.Second))
+	if r.S.WorkerTraceVerdict != "" {
+		detail += " trace=" + r.S.WorkerTraceVerdict
+	}
 	if r.lastFallback {
 		detail += " model=fallback"
 	}
@@ -1115,7 +1175,7 @@ func (r *Run) stepCheck(ctx context.Context) error {
 		if strings.TrimSpace(diff) == "" {
 			diff = "(empty: the worker changed nothing)\n"
 		}
-		fs, err := changeFlags(r.S.Workdir, r.S.Notch, m.AllowedPaths, r.Cfg.Limits.MaxFileBytes)
+		fs, err := changeFlags(r.S.Workdir, r.S.Notch, m.AllowedPaths, m.NamedPaths, r.Cfg.Limits.MaxFileBytes)
 		if err != nil {
 			return err
 		}
@@ -1340,6 +1400,7 @@ func (r *Run) reject(rev *spec.Review) error {
 	r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was abandoned after %d rejections. Plan a SMALLER or DIFFERENT milestone. Read the dead ends file first.", n, r.S.MilestoneTitle, r.S.Rejections)
 	if tooBig {
 		r.S.Notice = fmt.Sprintf("Milestone %03d (%q) was TOO BIG: its worker used the entire %d-minute budget without finishing, so it was not retried. Its spec: %s. Split it and plan only the first piece, with ONE deliverable. If a slow tool run (full analysis, large export) is what consumed the time, make that an asset milestone: the worker only writes the recipe, and ratchet runs it with its own, longer time limit.", n, r.S.MilestoneTitle, int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes()), r.P.Spec(n))
+		r.S.Notice += r.traceAdvice()
 	}
 	r.S.Phase = PhasePlan
 	return r.save()

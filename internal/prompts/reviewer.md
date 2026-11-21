@@ -6,6 +6,7 @@ You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of
 - Check results, run by ratchet itself (trust these over any claim): {{.ChecksFile}}
 - The full change{{if .AssetName}} (for this asset milestone: the recipe and the content it built){{end}}: {{.DiffFile}}
 - Change flags computed by ratchet (address EVERY flag in your Reason): {{.FlagsFile}}
+- The same checks run before the work, when they should have failed (red/green; may be missing): {{.RedChecksFile}}
 - Worker's handoff notes (may be missing or wrong): {{.HandoffFile}}
 - Working directory, to inspect: {{.Workdir}}
 
@@ -42,13 +43,14 @@ If you are unwilling to do all or part of this task, or conflicted about it, do 
 ## Optional: {{.OutConcerns}}
 Your verdict judges this milestone. If you noticed a risk the verdict cannot express, write it to {{.OutConcerns}}, at most {{.MaxConcerns}}, one per line:
 ```
-- <low|medium|high|blocker> [(fix-now|fix-if-touched|note-only), low only]: <the concern>. Evidence: <what you saw, where>
+- <low|medium|high|blocker|goal> [(fix-now|fix-if-touched|note-only), low only]: <the concern>. Evidence: <what you saw, where>
 ```
 For example: checks that pass but would also pass on wrong output; a result resting on an assumption nobody has verified; a deliverable that contradicts something established earlier; a finding that undermines the goal's premise. Do not restate your reason for rejecting.
 - low: a minor inefficiency or a loose end worth knowing about (a nit).
 - medium: likely to waste some milestones or mislead later work if nobody acts.
 - high: puts the goal itself at risk; a human would probably want to know.
 - blocker: no meaningful progress is possible without a human.
+- goal: the GOAL itself is in question: a Definition-of-done item cannot be met or checked as written, the evidence contradicts the goal's premise, or an ambiguity changes what "done" means. Ratchet treats this as a blocker: the run stops and a human rules on it, whatever level you would otherwise give it. Use it instead of a lower level for such issues, even when you can guess a sensible reading: that reading is the human's to choose.
 Tag every **low** concern with how it should be handled, so unfixed nits do not calcify into precedents yet trivia does not generate churn:
 - (fix-now): a **mechanical** defect (a typo, wrong arithmetic, a stray committed file, a wrong byte count) living in a **persistent artifact** later work reads (notes, a disasm/report file). One correct answer, no run-level judgement. The planner will batch these in.
 - (fix-if-touched): worth correcting, but only when a milestone edits that file anyway; not worth a visit of its own.

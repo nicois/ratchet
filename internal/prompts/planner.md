@@ -90,7 +90,7 @@ Rules for a good milestone:
 - Small: about {{.WorkerMinutes}} minutes of work for one engineer, INCLUDING the time any tool takes to run. If a step runs a slow tool, that step is an asset milestone of its own. If in doubt, make it smaller.
 - One deliverable: at most {{.MaxDeliverables}} items under `## Deliverable` (ratchet rejects more). No "and also".
 - Never state as fact something that is not yet established. A spec or check may assert a specific value (an offset, an encoding, an address, a count) only if STATE, notes or an accepted artifact establishes it - and the spec must say which. When the value is what this milestone is meant to discover, check structure, reproducibility and consistency instead (the file exists and parses; the probe's output matches an independent recomputation), not a guessed value.
-- Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it.
+- Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it: ratchet runs them before the worker starts and sends the spec back if any already passes. If a check is deliberately passing beforehand (a regression guard that must stay green, say), end its line with `# green: <why red is not feasible>`.
 - Never repeat anything listed in the dead ends file. Read it first.
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
 - Asset milestone checks must USE the tool exactly as later steps will - a real invocation of its wrapper in $RATCHET_ASSETS/<name>/bin on real input, not just `test -x` or `--version` - e.g. `"$RATCHET_ASSETS/xtensa-objdump/bin/xtensa-objdump" -D -b binary -m xtensa <file> | grep -q <expected>`. Checks run under the same restrictions as later steps (read-only home, private /tmp), so a tool that needs extra environment or a writable config directory fails here rather than later.
@@ -114,13 +114,14 @@ At most {{.RoadmapMaxItems}} one-line steps. Step 1 must be the milestone you ju
 
 Optional, D. If something outside your control puts the goal at risk but does not stop you planning, write it to {{.OutConcerns}}, at most {{.MaxConcerns}}, one per line:
 ```
-- <low|medium|high|blocker>: <the concern>. Evidence: <what you saw, where>
+- <low|medium|high|blocker|goal>: <the concern>. Evidence: <what you saw, where>
 ```
-For example: a Definition-of-done item that cannot be checked; an ambiguity in the goal you had to guess around; an environment limit. Not doubts about your own plan (put those in the roadmap), and not needs that stop you (that is {{.OutEscalate}}).
+For example: a Definition-of-done item that cannot be checked; an ambiguity in the goal you had to guess around (both `goal`); an environment limit. Not doubts about your own plan (put those in the roadmap), and not needs that stop you (that is {{.OutEscalate}}).
 - low: a minor inefficiency or a loose end worth knowing about.
 - medium: likely to waste some milestones or mislead later work if nobody acts.
 - high: puts the goal itself at risk; a human would probably want to know.
 - blocker: no meaningful progress is possible without a human.
+- goal: the GOAL itself is in question: a Definition-of-done item cannot be met or checked as written, the evidence contradicts the goal's premise, or an ambiguity changes what "done" means. Ratchet treats this as a blocker: the run stops and a human rules on it, whatever level you would otherwise give it. Use it instead of a lower level for such issues, even when you can guess a sensible reading: that reading is the human's to choose.
 Most concerns are low or medium. Ratchet stops the run for a human only at "{{.RiskThreshold}}" or above, and a stalled run whose operator is away costs far more than a wasted milestone, so do not inflate. Writing no concerns is normal.
 
 {{if .Feedback}}## Your previous attempt was rejected by ratchet

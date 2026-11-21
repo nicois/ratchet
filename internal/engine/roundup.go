@@ -70,6 +70,13 @@ func (r *Run) roundUpMessage(goalChecks []CheckResult) string {
 
 	section("Goal", indent(spec.Section(goal, "goal")))
 	section("Definition of done", indent(withoutChecks(spec.Section(goal, "definition of done"))))
+	if qs := r.OpenQuestions(); len(qs) > 0 {
+		var ls []string
+		for _, q := range qs {
+			ls = append(ls, "- "+q)
+		}
+		section("Open questions (unanswered when the goal was confirmed: the run followed their stated defaults)", indent(strings.Join(ls, "\n")))
+	}
 
 	if complete {
 		section("How the goal is met (the planner's account, DONE.md)", indent(readFile(r.P.Done())))

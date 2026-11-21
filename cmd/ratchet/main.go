@@ -90,7 +90,15 @@ func main() {
 	case "init":
 		code, err = cmdInit(args)
 	case "confirm":
-		code, err = cmdSimple(args, func(r *engine.Run, _ *flag.FlagSet) error { return r.Confirm() })
+		code, err = cmdSimple(args, func(r *engine.Run, _ *flag.FlagSet) error {
+			if qs := r.OpenQuestions(); len(qs) > 0 {
+				fmt.Fprintf(os.Stderr, "warning: %s still has %d open question(s). Confirming means agents will not ask: the run follows whatever default each one states, and judges \"done\" against that reading. Answer them in the goal first if a default is not what you want:\n", r.P.Goal(), len(qs))
+				for _, q := range qs {
+					fmt.Fprintf(os.Stderr, "  - %s\n", q)
+				}
+			}
+			return r.Confirm()
+		})
 	case "run":
 		code, err = cmdRun(args, false)
 	case "step":

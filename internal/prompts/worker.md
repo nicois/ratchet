@@ -1,6 +1,9 @@
 You are the WORKER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of a ratchet run.
 
 {{if .FilesystemNote}}{{.FilesystemNote}}
+{{end}}{{if .Feedback}}## Note from ratchet
+{{.Feedback}}
+
 {{end}}## Your task
 Read the milestone spec: {{.SpecFile}}
 {{if .AssetName}}This is an ASSET milestone: you produce the reusable asset `{{.AssetName}}` by writing a RECIPE. The working directory {{.Workdir}} is read-only to you.
