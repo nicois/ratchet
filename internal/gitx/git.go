@@ -119,6 +119,22 @@ func Squash(dir, base, msg string) (string, error) {
 	return CommitAll(dir, msg)
 }
 
+// CommitEmptyOnto adds a commit with parent's tree and the message in msgFile
+// on top of parent, and moves HEAD's branch to it only if HEAD is still
+// parent. The index and work tree are not touched, so an uncommitted change
+// stays uncommitted.
+func CommitEmptyOnto(dir, parent, msgFile string) (string, error) {
+	args := append(identityArgs(dir), "commit-tree", parent+"^{tree}", "-p", parent, "-F", msgFile)
+	sha, err := Git(dir, args...)
+	if err != nil {
+		return "", err
+	}
+	if _, err := Git(dir, "update-ref", "-m", "ratchet: round-up", "HEAD", sha, parent); err != nil {
+		return "", err
+	}
+	return sha, nil
+}
+
 // ResetHard discards all changes, tracked and untracked (not ignored), back to rev.
 func ResetHard(dir, rev string) error {
 	if _, err := Git(dir, "reset", "-q", "--hard", rev); err != nil {

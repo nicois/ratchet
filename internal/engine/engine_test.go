@@ -73,11 +73,32 @@ func TestHappyPath(t *testing.T) {
 	if r.S.Accepted != 1 || r.S.Milestone != 2 {
 		t.Fatalf("accepted=%d milestone=%d", r.S.Accepted, r.S.Milestone)
 	}
-	// The branch has exactly one squashed notch commit on top of base.
+	// The branch has one squashed notch commit on top of base, then the
+	// round-up: an empty commit saying what the branch was for and how the
+	// goal was met.
 	log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Branch)
 	must(t, err)
-	if n := len(strings.Split(log, "\n")); n != 1 || !strings.Contains(log, "ratchet(m001): Create hello.txt") {
+	ls := strings.Split(log, "\n")
+	if len(ls) != 2 || !strings.Contains(ls[1], "ratchet(m001): Create hello.txt") || !strings.Contains(ls[0], "ratchet: goal met:") {
 		t.Fatalf("unexpected log:\n%s", log)
+	}
+	head, err := gitx.Head(r.S.Workdir)
+	must(t, err)
+	if head != r.S.Notch {
+		t.Fatal("the round-up commit is not the notch")
+	}
+	if d, _ := gitx.Git(r.S.Workdir, "diff", "--stat", "HEAD~1", "HEAD"); d != "" {
+		t.Fatalf("round-up commit changed files: %s", d)
+	}
+	msg, err := gitx.Git(r.S.Workdir, "log", "-1", "--format=%B")
+	must(t, err)
+	for _, want := range []string{"\nGoal\n----\n", "Create hello.txt containing hi.", "How the goal is met", "Goal checks", "  pass", "m001 \"Create hello.txt\"", "Ratchet-Outcome: complete"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("round-up lacks %q:\n%s", want, msg)
+		}
+	}
+	if st := r.Status(); st.Files.RoundUp != r.P.RoundUp() || !strings.Contains(st.Text(), "round-up:") {
+		t.Fatal("status does not point at the round-up")
 	}
 	if dirty, _ := gitx.Dirty(r.S.Workdir); dirty {
 		t.Fatal("worktree left dirty")
@@ -112,8 +133,21 @@ func TestRejectionsEscalate(t *testing.T) {
 	if n := strings.Count(dead, "\n- m"); n != 4 {
 		t.Fatalf("want 4 dead ends, got %d:\n%s", n, dead)
 	}
-	if r.S.Notch != r.S.BaseCommit {
-		t.Fatal("rejected work moved the notch")
+	// The only commit is the hand-back round-up, which changes no files.
+	log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Branch)
+	must(t, err)
+	if !strings.HasPrefix(log, r.S.Notch[:7]) || strings.Count(log, "\n") != 0 || !strings.Contains(log, "ratchet: handed back to a human:") {
+		t.Fatalf("unexpected log:\n%s", log)
+	}
+	if d, _ := gitx.Git(r.S.Workdir, "diff", "--stat", r.S.BaseCommit, r.S.Notch); d != "" {
+		t.Fatalf("rejected work moved the notch: %s", d)
+	}
+	msg, err := gitx.Git(r.S.Workdir, "log", "-1", "--format=%B")
+	must(t, err)
+	for _, want := range []string{"Why it stopped", "abandoned", "To continue", "ratchet resume", "Ratchet-Outcome: escalated"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("round-up lacks %q:\n%s", want, msg)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(r.S.Workdir, "hello.txt")); err == nil {
 		t.Fatal("rejected work was not rolled back")
@@ -132,6 +166,33 @@ func TestRejectionsEscalate(t *testing.T) {
 	must(t, r.Step(ctx))
 	if r.S.Milestone != before+1 {
 		t.Fatalf("resume reused milestone number %d", r.S.Milestone)
+	}
+}
+
+// An escalation while a candidate is on HEAD writes the round-up but does
+// not commit it: unreviewed work must not enter the branch's history.
+func TestInFlightEscalationLeavesBranch(t *testing.T) {
+	r := newRun(t, "happy", true)
+	ctx := context.Background()
+	for r.S.Phase != PhaseCheck {
+		must(t, r.Step(ctx))
+	}
+	cand, err := gitx.Head(r.S.Workdir)
+	must(t, err)
+	notch := r.S.Notch
+	must(t, r.escalate("a check runner broke"))
+	if head, _ := gitx.Head(r.S.Workdir); head != cand || r.S.Notch != notch {
+		t.Fatal("escalation with work in flight moved the branch or the notch")
+	}
+	ru := readFile(r.P.RoundUp())
+	if !strings.Contains(ru, "a check runner broke") || !strings.Contains(ru, "was in flight") {
+		t.Fatalf("round-up:\n%s", ru)
+	}
+	// Resuming carries on from the candidate as before.
+	must(t, r.Resume("", ""))
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete || r.S.Accepted != 1 {
+		t.Fatalf("phase %s accepted %d", r.S.Phase, r.S.Accepted)
 	}
 }
 
@@ -451,10 +512,11 @@ func TestAssetMilestone(t *testing.T) {
 	if !strings.Contains(readFile(r.P.AssetsDoc()), "greeter") {
 		t.Fatal("ASSETS.md missing greeter")
 	}
-	// The asset milestone never touched git; only the code milestone made a notch.
+	// The asset milestone never touched git; only the code milestone made a
+	// notch (then the round-up).
 	log, err := gitx.Log(r.S.Workdir, r.S.BaseCommit, r.S.Branch)
 	must(t, err)
-	if n := len(strings.Split(log, "\n")); n != 1 || !strings.Contains(log, "Write hello.txt") {
+	if n := len(strings.Split(log, "\n")); n != 2 || !strings.Contains(log, "Write hello.txt") {
 		t.Fatalf("branch log:\n%s", log)
 	}
 	// Unsandboxed, the recipe's write to the worktree was undone and recorded.

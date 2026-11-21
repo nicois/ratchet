@@ -49,7 +49,29 @@ and check results. Output always goes to `<run dir>/logs/` as well.
 Inside a git repository ratchet creates a branch `ratchet/<slug>-<id>` and a
 worktree at `../<repo>.ratchet/<slug>-<id>`, so your checkout is never touched.
 When it finishes, `status` prints the branch, the notch commits and the commands
-to review them. Outside git, `--skip-git-check` is required: files are edited in
+to review them.
+
+Whenever the run ends or hands back to a human (complete or escalated), ratchet
+writes a **round-up** to `ROUNDUP.md` and commits it as the branch's last commit.
+That commit is empty: it changes no files and only carries the message. It
+states the goal and the definition of done, then one of two things:
+
+- on completion: the planner's account of how each item is met (`DONE.md`) and
+  the result of every goal check ratchet re-ran;
+- on escalation: why the run stopped, the planner's `STATE.md`, and the
+  commands to continue.
+
+Both kinds also list the open concerns, every milestone's outcome and the
+review commands. They end with the `Ratchet-Run:` and
+`Ratchet-Outcome: complete|escalated` trailers.
+
+So `git log` alone tells a reviewer what the branch is for and whether it got
+there. An escalation while an unaccepted candidate is on HEAD (e.g. a check
+runner failing) writes `ROUNDUP.md` but does not commit it, so unreviewed work
+never enters the history. Iteration and wall-clock limits are not hand-backs:
+`ratchet run` simply continues.
+
+Outside git, `--skip-git-check` is required: files are edited in
 place and **rejected work is not rolled back**.
 
 Run state lives in `<git-common-dir>/ratchet/runs/<id>/` (never committed;
@@ -63,6 +85,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `ROADMAP.md` | planner (rewritten, ≤ 8 steps) | advisory guess at the next steps; must say why it was revised or kept; planners only |
 | `DEAD_ENDS.md` | ratchet appends; the curator rewrites | lessons from rejected approaches, one line each |
 | `ledger.jsonl` | ratchet (append-only) | every event |
+| `ROUNDUP.md` | ratchet | the latest round-up (goal, outcome, evidence or why it stopped); also the branch's last commit |
 | `milestones/NNN/spec.md` | planner | objective, deliverable, out of scope, ```checks |
 | `milestones/NNN/attempt-K/` | worker/ratchet/reviewer | `HANDOFF.md`, `checks.md`, `diff.patch`, `review.md`, prompts |
 | `out/<m>-<a>-<role>/` | the role | the only run-state directory a role writes; ratchet validates it, then copies results into place |

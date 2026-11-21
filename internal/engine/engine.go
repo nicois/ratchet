@@ -216,6 +216,7 @@ func (r *Run) escalate(reason string) error {
 	r.S.Phase = PhaseEscalated
 	r.S.EscalationReason = reason
 	r.ledger("escalated", reason)
+	r.roundUp(nil)
 	return r.save()
 }
 
@@ -997,6 +998,7 @@ func (r *Run) verifyDone(ctx context.Context) error {
 	}
 	r.S.Phase = PhaseComplete
 	r.ledger("complete", readFile(r.P.Done()))
+	r.roundUp(rs)
 	return r.save()
 }
 

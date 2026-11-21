@@ -59,8 +59,11 @@ type Files struct {
 	Roadmap   string `json:"roadmap"`
 	Spec      string `json:"spec,omitempty"` // the current milestone's spec
 	Concerns  string `json:"concerns"`
-	Ledger    string `json:"ledger"`
-	Logs      string `json:"logs"`
+	// RoundUp is what the run was for and how it ended (complete or
+	// escalated runs only; also the branch's last commit in a git run).
+	RoundUp string `json:"round_up,omitempty"`
+	Ledger  string `json:"ledger"`
+	Logs    string `json:"logs"`
 }
 
 func (r *Run) Status() Status {
@@ -114,15 +117,9 @@ func (r *Run) Status() Status {
 			s.Notches = strings.Split(log, "\n")
 		}
 	}
-	if r.S.Git {
-		base := r.S.BaseCommit
-		if len(base) > 12 {
-			base = base[:12]
-		}
-		s.ReviewCommands = []string{
-			fmt.Sprintf("git -C %s log --reverse %s..%s", r.S.RepoRoot, base, r.S.Branch),
-			fmt.Sprintf("git -C %s diff %s...%s", r.S.RepoRoot, base, r.S.Branch),
-		}
+	s.ReviewCommands = r.reviewCommands()
+	if (r.S.Phase == PhaseComplete || r.S.Phase == PhaseEscalated) && nonEmpty(r.P.RoundUp()) {
+		s.Files.RoundUp = r.P.RoundUp()
 	}
 	switch r.S.Phase {
 	case PhaseAwaitConfirm:
@@ -140,6 +137,21 @@ func (r *Run) Status() Status {
 }
 
 const recentEvents = 12
+
+// reviewCommands show a human the branch's accepted history and its diff.
+func (r *Run) reviewCommands() []string {
+	if !r.S.Git {
+		return nil
+	}
+	base := r.S.BaseCommit
+	if len(base) > 12 {
+		base = base[:12]
+	}
+	return []string{
+		fmt.Sprintf("git -C %s log --reverse %s..%s", r.S.RepoRoot, base, r.S.Branch),
+		fmt.Sprintf("git -C %s diff %s...%s", r.S.RepoRoot, base, r.S.Branch),
+	}
+}
 
 // Ledger returns every ledger event, oldest first.
 func (r *Run) Ledger() ([]LedgerEntry, error) { return readLedger(r.P) }
@@ -237,6 +249,9 @@ func (s Status) Text() string {
 		for _, n := range s.Notches {
 			fmt.Fprintf(&b, "    %s\n", n)
 		}
+	}
+	if s.Files.RoundUp != "" {
+		fmt.Fprintf(&b, "  round-up:   %s\n", s.Files.RoundUp)
 	}
 	for _, c := range s.ReviewCommands {
 		fmt.Fprintf(&b, "  review:     %s\n", c)
