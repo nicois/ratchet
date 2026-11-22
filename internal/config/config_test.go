@@ -96,12 +96,12 @@ func TestToolsDefaultsAndOverride(t *testing.T) {
 func TestInteractiveCommandDerivedFromHarness(t *testing.T) {
 	c := Default()
 	c.Harness.Command = []string{"omp", "-p", "--model", "m", "--max-time", "{{.MaxTimeSeconds}}", "--max-time=5", "--print", ExtraArgsMarker, "@{{.PromptFile}}"}
-	got := strings.Join(c.InteractiveCommandFor(), " ")
+	got := strings.Join(c.InteractiveCommandFor(RoleConsult), " ")
 	if got != "omp --model m "+ExtraArgsMarker+" @{{.PromptFile}}" {
 		t.Fatalf("derived: %s", got)
 	}
 	c.Harness.InteractiveCommand = []string{"other"}
-	if c.InteractiveCommandFor()[0] != "other" {
+	if c.InteractiveCommandFor(RoleConsult)[0] != "other" {
 		t.Fatal("explicit interactive_command ignored")
 	}
 }
@@ -117,6 +117,9 @@ func TestCuratorAndConsultDefaults(t *testing.T) {
 	}
 	if got := strings.Join(c.ArgsFor(RoleConsult), " "); got != "--tools=read,grep,glob,bash" {
 		t.Fatalf("consult args: %s", got)
+	}
+	if got := strings.Join(c.ArgsFor(RoleRefine), " "); got != "--tools=read,grep,glob,write,edit" || c.Roles[RoleRefine].MaxTime.Duration != 0 {
+		t.Fatalf("refine args: %s", got)
 	}
 }
 

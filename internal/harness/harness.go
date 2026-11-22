@@ -264,9 +264,9 @@ func RunInteractive(cfg *config.Config, d TemplateData, wrap func([]string) ([]s
 	return cmd.Run()
 }
 
-// InteractiveArgv renders (and wraps) the consult command line.
+// InteractiveArgv renders (and wraps) an interactive role's command line.
 func InteractiveArgv(cfg *config.Config, d TemplateData, wrap func([]string) ([]string, error)) ([]string, error) {
-	argv, err := Render(cfg.InteractiveCommandFor(), cfg.ArgsFor(d.Role), d)
+	argv, err := Render(cfg.InteractiveCommandFor(d.Role), cfg.ArgsFor(d.Role), d)
 	if err != nil {
 		return nil, err
 	}

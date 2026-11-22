@@ -38,6 +38,9 @@ const usage = `ratchet: drive a goal forward in small, verified, committed miles
 
 Usage:
   ratchet init (--goal TEXT | --goal-file FILE) [-v] [--yes] [--no-assess] [--skip-git-check] [--allow-dirty] [--slug S]
+  ratchet refine [--print]  before confirm: an interactive agent session that
+                            works through the goal's open questions with you,
+                            one at a time, and writes your rulings into GOAL.md
   ratchet confirm
   ratchet run [-v] [--max-iterations N] [--max-wall DURATION] [--detach]
   ratchet step [-v]
@@ -92,7 +95,7 @@ func main() {
 	case "confirm":
 		code, err = cmdSimple(args, func(r *engine.Run, _ *flag.FlagSet) error {
 			if qs := r.OpenQuestions(); len(qs) > 0 {
-				fmt.Fprintf(os.Stderr, "warning: %s still has %d open question(s). Confirming means agents will not ask: the run follows whatever default each one states, and judges \"done\" against that reading. Answer them in the goal first if a default is not what you want:\n", r.P.Goal(), len(qs))
+				fmt.Fprintf(os.Stderr, "warning: %s still has %d open question(s). Confirming means agents will not ask: the run follows whatever default each one states, and judges \"done\" against that reading. Answer them in the goal (or with `ratchet refine`) first if a default is not what you want:\n", r.P.Goal(), len(qs))
 				for _, q := range qs {
 					fmt.Fprintf(os.Stderr, "  - %s\n", q)
 				}
@@ -126,6 +129,8 @@ func main() {
 	case "config":
 		code, err = cmdConfig(args)
 	case "sandbox":
+	case "refine":
+		code, err = cmdRefine(args)
 		code, err = cmdSandbox(args)
 	case "assets":
 		code, err = cmdAssets(args)
@@ -766,4 +771,61 @@ func cmdConsult(args []string) (int, error) {
 		return exitError, err
 	}
 	return exitOK, nil
+}
+
+// cmdRefine holds the lock for the whole session, so the goal cannot be
+// confirmed while it is being refined.
+func cmdRefine(args []string) (int, error) {
+	var c common
+	fs := newFlags("refine", &c)
+	print := fs.Bool("print", false, "print the briefing, draft and command instead of starting the session")
+	if err := fs.Parse(args); err != nil {
+		return exitError, err
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	unlock, err := engine.Lock(r.P)
+	if err != nil {
+		return exitError, err
+	}
+	defer unlock()
+	ref, err := r.PrepareRefine()
+	if err != nil {
+		return exitError, err
+	}
+	if *print {
+		fmt.Printf("briefing: %s\ndraft:    %s\ncommand:  %s\n", ref.PromptFile, ref.Draft, harness.ShellQuote(ref.Argv))
+		return exitOK, nil
+	}
+	fmt.Fprintf(os.Stderr, "ratchet: briefing %s\nratchet: the session edits %s; when it ends, ratchet validates it and makes it %s\n", ref.PromptFile, ref.Draft, r.P.Goal())
+	if err := ref.Run(); err != nil {
+		// The harness exiting non-zero (e.g. Ctrl-C to leave) still leaves a
+		// usable draft; apply it if it validates.
+		fmt.Fprintf(os.Stderr, "ratchet: session ended: %v\n", err)
+	}
+	res, err := ref.Finish()
+	if err != nil {
+		return exitError, err
+	}
+	switch {
+	case !res.Changed:
+		fmt.Printf("%s is unchanged.\n", r.P.Goal())
+	default:
+		fmt.Printf("%s updated (previous version: %s).\n", r.P.Goal(), res.Backup)
+		if res.GoalReworded {
+			fmt.Println("note: the ## Goal text itself was reworded; check it says what you mean.")
+		}
+	}
+	if len(res.After) > 0 {
+		fmt.Printf("%d open question(s) remain; confirming means the run follows their stated defaults:\n", len(res.After))
+		for _, q := range res.After {
+			fmt.Printf("  - %s\n", q)
+		}
+	} else {
+		fmt.Println("No open questions remain.")
+	}
+	fmt.Printf("Next: review %s, then `ratchet confirm` (or `ratchet refine` again).\n", r.P.Goal())
+	return exitNeedHuman, nil
 }

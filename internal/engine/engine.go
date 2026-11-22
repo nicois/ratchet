@@ -547,7 +547,7 @@ func (r *Run) fsNote(role string) string {
 		} else {
 			b.WriteString("Writable: the working directory and your output directory only.\n")
 		}
-	case config.RoleAssessor, config.RolePlanner:
+	case config.RoleAssessor, config.RolePlanner, config.RoleRefine:
 		b.WriteString("Writable: your output directory only; the working directory is read-only to you. The acceptance checks you write will run later in a fresh private /tmp against the working directory, so a check must depend only on files in the working directory - never on anything in /tmp, the home directory, or a tool at a /tmp path.\n")
 	case config.RoleReviewer, config.RoleDirection, config.RoleCurator:
 		b.WriteString("Writable: your output directory only.\n")

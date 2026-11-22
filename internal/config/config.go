@@ -30,9 +30,12 @@ const (
 	// RoleConsult is the interactive session `ratchet consult` starts for a
 	// human operator; ratchet never dispatches it.
 	RoleConsult = "consult"
+	// RoleRefine is the interactive session `ratchet refine` starts to work
+	// through a draft goal's open questions with the human before confirm.
+	RoleRefine = "refine"
 )
 
-var AllRoles = []string{RoleAssessor, RolePlanner, RoleWorker, RoleReviewer, RoleDirection, RoleCurator, RoleConsult}
+var AllRoles = []string{RoleAssessor, RolePlanner, RoleWorker, RoleReviewer, RoleDirection, RoleCurator, RoleConsult, RoleRefine}
 
 // ExtraArgsMarker, as a whole element of a command template, expands to the
 // role's extra_args (zero or more elements).
@@ -72,9 +75,9 @@ type Harness struct {
 	// ToolsFlag prefixes a role's comma-joined tools list; the result is
 	// spliced in at the "{{.ExtraArgs}}" marker, before extra_args.
 	ToolsFlag string `yaml:"tools_flag,omitempty"`
-	// InteractiveCommand is the argv template for `ratchet consult`, which
-	// runs a harness attached to the terminal. Unset: harness.command (or
-	// roles.consult.command) without its print-mode flags.
+	// InteractiveCommand is the argv template for `ratchet consult` and
+	// `ratchet refine`, which run a harness attached to the terminal. Unset:
+	// harness.command (or the role's command) without its print-mode flags.
 	InteractiveCommand []string `yaml:"interactive_command,omitempty"`
 	// Fallback is the alternate model a task is re-submitted to, unchanged,
 	// when the standard one declines it. Unset: a decline stops the run.
@@ -268,6 +271,8 @@ var defaultTools = map[string][]string{
 	// The operator's consultant may run commands (ratchet status, git log,
 	// a check) but writes nothing: the sandbox keeps the run read-only.
 	RoleConsult: {"read", "grep", "glob", "bash"},
+	// The goal refiner reads the project and writes only its draft goal.
+	RoleRefine: readOnlyTools,
 }
 
 // ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
@@ -292,6 +297,7 @@ var defaultMaxTime = map[string]time.Duration{
 	RoleDirection: 10 * time.Minute,
 	RoleCurator:   15 * time.Minute,
 	RoleConsult:   0, // interactive: no time limit
+	RoleRefine:    0, // interactive: no time limit
 }
 
 // Paths returns candidate config files in load order. Missing files are skipped.
@@ -518,14 +524,15 @@ func (c *Config) CommandFor(role string) []string {
 	return c.Harness.Command
 }
 
-// InteractiveCommandFor is the argv template `ratchet consult` uses:
-// harness.interactive_command, else the role's (or harness) command with its
-// non-interactive flags removed (-p/--print, and --max-time with its value).
-func (c *Config) InteractiveCommandFor() []string {
+// InteractiveCommandFor is the argv template an interactive role (consult,
+// refine) uses: harness.interactive_command, else the role's (or harness)
+// command with its non-interactive flags removed (-p/--print, and
+// --max-time with its value).
+func (c *Config) InteractiveCommandFor(role string) []string {
 	if len(c.Harness.InteractiveCommand) > 0 {
 		return c.Harness.InteractiveCommand
 	}
-	src := c.CommandFor(RoleConsult)
+	src := c.CommandFor(role)
 	var out []string
 	for i := 0; i < len(src); i++ {
 		switch el := src[i]; {

@@ -136,6 +136,7 @@ func (p Paths) CurationDir(n int) string {
 	return filepath.Join(p.Dir, "curation", fmt.Sprintf("%03d", n))
 }
 func (p Paths) Consult() string { return filepath.Join(p.Dir, "consult") }
+func (p Paths) Refine() string  { return filepath.Join(p.Dir, "refine") }
 func (p Paths) DirectionPrompt(n int) string {
 	return filepath.Join(p.Dir, "direction", fmt.Sprintf("prompt-%03d.md", n))
 }

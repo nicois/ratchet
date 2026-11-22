@@ -27,6 +27,7 @@ go install github.com/nicois/ratchet/cmd/ratchet@latest   # or: go build -o bin/
 cd my-repo                                  # clean working tree required (or --allow-dirty)
 ratchet init --goal "Add CSV export to the report command"
 $EDITOR <run dir>/GOAL.md                   # check the assessor's definition of done
+ratchet refine                              # optional: settle its open questions with an agent, one at a time
 ratchet confirm
 ratchet run                                 # or: ratchet run --detach && ratchet wait
 ratchet status [--json]                     # what is running now, recent events, roadmap
@@ -92,6 +93,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `logs/` | ratchet | harness output per role invocation |
 | `curation/NNN/` | ratchet | each curation pass: the curator's report and the files as they were before it |
 | `consult/` | ratchet | the briefings `ratchet consult` gave |
+| `refine/` | ratchet | each `ratchet refine` session's briefing, its draft goal and the GOAL.md it replaced (`GOAL.before.md`) |
 | `declined/` | ratchet | each `DECLINED.md` an agent wrote |
 | `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for humans diagnosing what it did. Under bwrap, agents cannot read other agents' transcripts: they get only the handoff documents |
 
@@ -178,6 +180,30 @@ reads; it never invents any. Review it before `ratchet confirm`.
 The reviewer is also told to reject work that quietly leaves out or weakens
 part of the spec while presenting itself as complete.
 
+## Before confirming: `ratchet refine`
+
+The assessor lists what it could not decide under `## Open questions`, each
+with a default. Answering them by editing GOAL.md works, but a one-line answer
+often leaves an agent guessing ("handle errors properly": which, and how will
+a check tell?). `ratchet refine` starts an interactive session that works
+through them with you, one at a time: why each matters (grounded in the
+project), a few concrete options with the default marked, and a follow-up
+when an answer is vague, contradicts another ruling or the code, or cannot be
+checked. New questions your answers raise are added to the list. Each
+confirmed ruling goes straight into the section it belongs to (constraints,
+definition of done and its checks, context) and leaves the open questions.
+
+The session edits a draft copy (`refine/<stamp>/GOAL.md`); it cannot write
+anything else under the sandbox. When it ends, even early, ratchet validates
+the draft as it does the assessor's goal and makes it GOAL.md, keeping the
+previous version as `GOAL.before.md`. An invalid draft, or a GOAL.md you
+edited by hand meanwhile, is not applied: ratchet says where the draft is.
+It then lists any questions still open; run it again or `ratchet confirm`.
+It holds the run's lock, so the goal cannot be confirmed mid-session, and it
+is refused once the goal is confirmed. `roles.refine` sets its model (a
+strong one pays off here), tools and env; `--print` shows the briefing and
+command instead.
+
 ## When the run stops: `ratchet consult`
 
 `ratchet consult` starts the harness interactively with a briefing: the
@@ -193,7 +219,8 @@ read-only (it can still run `ratchet status`, `git log` or a check), and it
 may read agents' transcripts, which roles cannot. Without the sandbox its
 default tools exclude the shell. The command is `harness.interactive_command`,
 or by default `harness.command` minus `-p`/`--print` and `--max-time`;
-`roles.consult` sets its tools, `extra_args` (a stronger model) and env.
+`roles.consult` sets its tools, `extra_args` (a stronger model) and env. The
+same command is used for `ratchet refine`.
 `ratchet consult --print` shows the briefing path and command instead.
 
 `ratchet resume` with no `--phase` continues where the run stopped, except
@@ -450,10 +477,10 @@ harness:
   env: {}
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
   tools_flag: "--tools="     # a role's tools list becomes --tools=read,grep,...
-  # interactive_command: [...]  # for `ratchet consult`; default: command minus -p and --max-time
+  # interactive_command: [...]  # for `ratchet consult`/`refine`; default: command minus -p and --max-time
   # fallback: {extra_args: [--model, other]}  # model a declined task is re-submitted to
 
-roles:                       # assessor | planner | worker | reviewer | direction | curator | consult
+roles:                       # assessor | planner | worker | reviewer | direction | curator | consult | refine
   worker:
     extra_args: [--model, qwen3-coder, --thinking, low]
     max_time: 30m
@@ -480,6 +507,7 @@ limits:
   max_state_lines: 80
   check_timeout: 10m
   kill_grace: 2m
+  `ratchet refine` settles them in conversation instead (below).
   recipe_timeout: 30m       # building one asset
   max_file_bytes: 1048576   # larger files in a code change are flagged
 

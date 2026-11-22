@@ -123,7 +123,7 @@ func (r *Run) Status() Status {
 	}
 	switch r.S.Phase {
 	case PhaseAwaitConfirm:
-		s.Next = fmt.Sprintf("human: review/edit %s, then `ratchet confirm`", r.P.Goal())
+		s.Next = fmt.Sprintf("human: review/edit %s (or `ratchet refine` to settle its open questions with an agent), then `ratchet confirm`", r.P.Goal())
 	case PhaseEscalated:
 		s.Next = fmt.Sprintf("human: read the escalation reason (or run `ratchet consult`), then `ratchet resume [--note \"guidance\"]` (continues in phase %s) or `ratchet abort`", r.DefaultResumePhase())
 	case PhaseComplete:
