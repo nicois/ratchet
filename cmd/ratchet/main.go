@@ -22,6 +22,7 @@ import (
 	"github.com/nicois/ratchet/internal/gitx"
 	"github.com/nicois/ratchet/internal/harness"
 	"github.com/nicois/ratchet/internal/risk"
+	"github.com/nicois/ratchet/internal/spec"
 )
 
 var version = "dev"
@@ -60,6 +61,15 @@ Usage:
   ratchet consult [--print] start an interactive, read-only agent session that
                             explains the run's state and what to run next;
                             --print shows the briefing and command instead
+  ratchet assess [list] [--all] [--json]
+  ratchet assess add --kind oneoff|standing [--question Q] [--selftest CMD] [--input PATH]... -- CMD
+  ratchet assess run [--print] [ID...]
+  ratchet assess cancel ID [--note TEXT]
+                            read-only observations the planner commissions (or
+                            you add) instead of computing facts in its head:
+                            list them with their latest output, add one, run
+                            them now (--print shows the sandboxed command), or
+                            cancel one
   ratchet abort [--reason TEXT]
   ratchet assets [list|rebuild]
                             list the run's assets and the shared catalog, or
@@ -120,6 +130,8 @@ func main() {
 		code, err = cmdCurate(args)
 	case "consult":
 		code, err = cmdConsult(args)
+	case "refine":
+		code, err = cmdRefine(args)
 	case "resume":
 		code, err = cmdResume(args)
 	case "stop":
@@ -129,11 +141,11 @@ func main() {
 	case "config":
 		code, err = cmdConfig(args)
 	case "sandbox":
-	case "refine":
-		code, err = cmdRefine(args)
 		code, err = cmdSandbox(args)
 	case "assets":
 		code, err = cmdAssets(args)
+	case "assess":
+		code, err = cmdAssess(args)
 	case "version", "--version":
 		fmt.Println("ratchet", version)
 	case "help", "-h", "--help":
@@ -828,4 +840,173 @@ func cmdRefine(args []string) (int, error) {
 	}
 	fmt.Printf("Next: review %s, then `ratchet confirm` (or `ratchet refine` again).\n", r.P.Goal())
 	return exitNeedHuman, nil
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+func cmdAssess(args []string) (int, error) {
+	action := "list"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action, args = args[0], args[1:]
+	}
+	var c common
+	fs := newFlags("assess "+action, &c)
+	fs.BoolVar(&c.json, "json", false, "print JSON")
+	all := fs.Bool("all", false, "list closed, cancelled and stale assessments too")
+	kind := fs.String("kind", "", "add: oneoff or standing")
+	question := fs.String("question", "", "add: the question it settles (default: the command)")
+	selftest := fs.String("selftest", "", "add: the same method on a known answer, exiting 0 only if it is sound")
+	var inputs multiFlag
+	fs.Var(&inputs, "input", "add: a working-directory file the probe assumes unchanged (repeatable)")
+	note := fs.String("note", "", "cancel: why")
+	print := fs.Bool("print", false, "run: print the sandboxed command instead of running it")
+	addVerbose(fs, &c)
+	// Flags may follow IDs (`cancel A2 --note ...`); for add, everything
+	// after the flags is the command.
+	var pos []string
+	for rest := args; ; {
+		if err := fs.Parse(rest); err != nil {
+			return exitError, err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		if action == "add" {
+			pos = fs.Args()
+			break
+		}
+		pos, rest = append(pos, fs.Arg(0)), fs.Args()[1:]
+	}
+	r, err := openRun(&c)
+	if err != nil {
+		return exitError, err
+	}
+	setVerbose(r, &c)
+	ids := func() ([]int, error) {
+		var out []int
+		for _, a := range pos {
+			id, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(a), "A"))
+			if err != nil {
+				return nil, fmt.Errorf("%q is not an assessment ID (e.g. A3 or 3)", a)
+			}
+			out = append(out, id)
+		}
+		return out, nil
+	}
+	show := func(as []engine.Assessment) (int, error) {
+		if c.json {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if as == nil {
+				as = []engine.Assessment{}
+			}
+			return exitOK, enc.Encode(as)
+		}
+		if len(as) == 0 {
+			fmt.Println("no assessments")
+		}
+		for _, a := range as {
+			fmt.Print(r.FormatAssessment(a))
+		}
+		return exitOK, nil
+	}
+	switch action {
+	case "list":
+		as, err := r.Assessments()
+		if err != nil {
+			return exitError, err
+		}
+		var out []engine.Assessment
+		for _, a := range as {
+			switch a.Status {
+			case engine.AssessPending, engine.AssessAnswered, engine.AssessActive:
+				out = append(out, a)
+			default:
+				if *all {
+					out = append(out, a)
+				}
+			}
+		}
+		return show(out)
+	case "add":
+		if len(pos) == 0 {
+			return exitError, errors.New("usage: ratchet assess add --kind oneoff|standing [--question Q] [--selftest CMD] [--input PATH]... -- CMD")
+		}
+		unlock, err := engine.Lock(r.P)
+		if err != nil {
+			return exitError, err
+		}
+		defer unlock()
+		// One argument is a script as written; several are argv words.
+		command := pos[0]
+		if len(pos) > 1 {
+			command = harness.ShellQuote(pos)
+		}
+		id, err := r.AddAssessment(spec.AssessmentItem{Kind: *kind, Question: *question, Command: command, Selftest: *selftest, Inputs: inputs})
+		if err != nil {
+			return exitError, err
+		}
+		fmt.Printf("added A%d; it runs before the next planning round (or now: `ratchet assess run A%d`)\n", id, id)
+		return exitOK, nil
+	case "run":
+		want, err := ids()
+		if err != nil {
+			return exitError, err
+		}
+		if *print {
+			if len(want) == 0 {
+				return exitError, errors.New("--print needs the IDs to show")
+			}
+			as, err := r.Assessments()
+			if err != nil {
+				return exitError, err
+			}
+			for _, a := range as {
+				for _, id := range want {
+					if a.ID == id {
+						argv, err := r.AssessmentArgv(a)
+						if err != nil {
+							return exitError, err
+						}
+						fmt.Printf("A%d: %s\n", a.ID, harness.ShellQuote(argv))
+					}
+				}
+			}
+			return exitOK, nil
+		}
+		unlock, err := engine.Lock(r.P)
+		if err != nil {
+			return exitError, err
+		}
+		defer unlock()
+		ctx, _, stop := signalContexts()
+		defer stop()
+		as, err := r.RunAssessmentsNow(ctx, want)
+		if err != nil {
+			return exitError, err
+		}
+		return show(as)
+	case "cancel":
+		want, err := ids()
+		if err != nil {
+			return exitError, err
+		}
+		if len(want) != 1 {
+			return exitError, errors.New("usage: ratchet assess cancel ID [--note TEXT]")
+		}
+		unlock, err := engine.Lock(r.P)
+		if err != nil {
+			return exitError, err
+		}
+		defer unlock()
+		if err := r.CancelAssessment(want[0], *note); err != nil {
+			return exitError, err
+		}
+		fmt.Printf("cancelled A%d\n", want[0])
+		return exitOK, nil
+	}
+	return exitError, fmt.Errorf("unknown assess action %q (list, add, run, cancel)", action)
 }

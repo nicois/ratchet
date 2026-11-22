@@ -153,6 +153,14 @@ type Limits struct {
 	// sends the spec back if one already passes without a `# green: <why>`
 	// justification (default true).
 	RedGreen *bool `yaml:"red_green,omitempty"`
+	// AssessmentRounds is how many times one milestone's planner may stop
+	// to have one-off assessments run before it must commit a plan (-1:
+	// never).
+	AssessmentRounds int `yaml:"assessment_rounds"`
+	// AssessmentBudget caps the wall time spent running standing
+	// assessments before each planning round; each command is also bounded
+	// by check_timeout.
+	AssessmentBudget Duration `yaml:"assessment_budget"`
 }
 
 // RedGreenEnabled is RedGreen with its default applied.
@@ -251,6 +259,8 @@ func Default() *Config {
 			MaxStuckRetries:       1,
 			DirectionEscalateAt:   "blocker",
 			FallbackHoldMax:       8,
+			AssessmentRounds:      2,
+			AssessmentBudget:      Duration{5 * time.Minute},
 		},
 	}
 }
@@ -421,6 +431,10 @@ func (c *Config) merge(b []byte) error {
 	setInt(&c.Limits.MaxDeliverables, l.MaxDeliverables)
 	setInt(&c.Limits.FallbackHoldMax, l.FallbackHoldMax)
 	setInt(&c.Limits.MaxStuckRetries, l.MaxStuckRetries)
+	setInt(&c.Limits.AssessmentRounds, l.AssessmentRounds)
+	if l.AssessmentBudget.Duration != 0 {
+		c.Limits.AssessmentBudget = l.AssessmentBudget
+	}
 	if l.StallAfter.Duration != 0 {
 		c.Limits.StallAfter = l.StallAfter
 	}

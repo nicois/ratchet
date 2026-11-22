@@ -328,6 +328,71 @@ Before applying a pass, ratchet saves the previous files in
 unusable pass changes nothing and is logged (`curate-failed`). Set
 `limits.curate: false` to turn it off.
 
+## Assessments: observations the planner commissions
+
+The planner cannot run anything, by design: a role that cannot run tools
+cannot drift into doing a worker's job. But a planner that has to recall a
+hash, count bytes in a slice or work out an offset gets them wrong, and a
+milestone built on a wrong fact is a milestone wasted. So the planner
+**commissions** observations and never makes them itself. It writes the
+question and a command to `ASSESSMENTS.md`; ratchet runs the command with the
+checks' runner, from the working directory, which is read-only. The output is
+captured and recorded:
+
+```
+## Assessment: what is md5("12345678")?
+Kind: oneoff
+```assess
+printf 12345678 | md5sum
+```
+```selftest
+printf '' | md5sum | grep -q d41d8cd98f00b204e9800998ecf8427e
+```
+```
+
+- **oneoff**: a question to settle *before* committing. The planner writes it
+  instead of a spec; ratchet runs it and calls the planner again, for the same
+  milestone, with the answer (each round counts toward `max_iterations`). `limits.assessment_rounds` (default 2; -1 for
+  none) caps the rounds one milestone may spend on this. After that the
+  planner must plan with what is established.
+- **standing**: re-run before each milestone's first planning round until
+  cancelled. This is CI for the planning loop: an invariant the plan relies on,
+  or a regression guard. A failing or changed result is shown to the planner,
+  and stops nothing by itself; if it puts the goal at risk, the planner raises
+  a concern, and the usual threshold decides. The standing assessments share
+  `limits.assessment_budget` (default 5m) per round, and each command is also
+  bounded by `check_timeout`. At most 5 are active.
+- **milestone**: attached to the spec being written. Ratchet runs it on each
+  attempt's handed-back tree after the checks, and shows the next planner the
+  result, even if the attempt is rejected and its tree discarded
+  (`milestones/NNN/attempt-K/assessments.md`).
+
+A probe can be as buggy as a guess. Each one may carry a `selftest`: the same
+method run on a case whose answer is already known. Standing and milestone
+assessments require one. A one-off without one is shown as UNVETTED, and one
+whose selftest fails as SELFTEST FAILED. A probe that writes is refused by the
+sandbox; without the sandbox, in a git run, its writes are discarded and it is
+marked TAINTED. An assessment goes **stale** when the goal changes, or when a
+file it lists under `Inputs:` (one whose exact content it assumes, such as a
+binary it reads offsets from) changes. A stale standing assessment stops
+running, and the planner is told to commission a corrected one.
+
+Assessments are not checks. A check gates acceptance; an assessment informs
+the next plan and may have no verdict at all. Their output never reaches the
+milestone reviewer. One-offs close once a plan has been committed after them;
+milestone ones close when the next milestone is planned. The registry is
+`<run>/assessments.json`, and every run, whole, is appended to
+`<run>/assessments.log.md`. A human can use them too:
+
+```sh
+ratchet assess                          # live assessments and their latest output (--all, --json)
+ratchet assess add --kind standing --selftest 'printf abc | wc -c | grep -qx 3' \
+    --input fw.bin -- 'stat -c %s fw.bin'
+ratchet assess run [A3 ...]             # run now (default: pending one-offs and standing ones)
+ratchet assess run --print A3           # show the sandboxed command instead
+ratchet assess cancel A3 --note "obsolete since m007"
+```
+
 ## Assets: reusable tools and data, under the same contract
 
 Things a run needs repeatedly but that are not deliverables (a cross-disassembler,
@@ -406,7 +471,8 @@ each one.
   still decides where their writes land. Workers keep the harness defaults.
 - **Every role is told its deadline** (a clock time) and to write its outputs
   early. Planners are told not to investigate (download, decode, run tools):
-  an unknown fact becomes the next milestone instead.
+  an unknown fact becomes the next milestone instead, or, when one read-only
+  command settles it, an assessment ratchet runs for them (above).
 - **Right-sized milestones**: a spec with more than `max_deliverables` items is
   sent back to the planner. A rejected attempt whose worker used its whole
   time budget is not retried with the same spec: the planner is told the
@@ -441,6 +507,7 @@ each one.
 - **Open questions are surfaced**: `ratchet confirm` warns when the goal's
   `## Open questions` still has items: agents will not ask, they follow the
   stated defaults. The confirmation and the round-up record which were open.
+  `ratchet refine` settles them in conversation instead (below).
 
 ## Signals and stopping
 
@@ -504,10 +571,11 @@ limits:
   red_green: true             # checks must fail before the work (or say `# green: why`)
   stall_after: 30m            # stop an agent that writes nothing for this long; off = never
   max_stuck_retries: 1        # retries of a spec whose worker stalled or looped; -1 = none
+  assessment_rounds: 2        # times one milestone's planner may stop for one-off assessments; -1 = none
+  assessment_budget: 5m       # wall time for standing assessments before each plan
   max_state_lines: 80
   check_timeout: 10m
   kill_grace: 2m
-  `ratchet refine` settles them in conversation instead (below).
   recipe_timeout: 30m       # building one asset
   max_file_bytes: 1048576   # larger files in a code change are flagged
 

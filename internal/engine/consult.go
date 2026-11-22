@@ -153,6 +153,8 @@ func (r *Run) consultFiles() []string {
 		{"Dead ends", r.P.DeadEnds()},
 		{"Resources index", r.P.Resources()},
 		{"Concerns (all, with status)", r.P.Concerns()},
+		{"Assessments the planner commissioned (registry)", r.P.Assessments()},
+		{"Every assessment run, with its output", r.P.AssessmentLog()},
 		{"Latest direction review", r.P.Direction()},
 		{"Event history (JSON lines)", r.P.Ledger()},
 		{fmt.Sprintf("Milestone %03d spec", n), r.P.Spec(n)},
@@ -165,6 +167,7 @@ func (r *Run) consultFiles() []string {
 			[2]string{fmt.Sprintf("Attempt %d worker handoff", i), r.P.Handoff(n, i)},
 			[2]string{fmt.Sprintf("Attempt %d worker block report", i), r.P.Blocked(n, i)},
 			[2]string{fmt.Sprintf("Attempt %d change flags", i), r.P.Flags(n, i)},
+			[2]string{fmt.Sprintf("Attempt %d milestone assessments", i), r.P.AttemptAssessments(n, i)},
 		)
 	}
 	cands = append(cands, [2]string{"Agent logs (one per role invocation)", r.P.Logs()})

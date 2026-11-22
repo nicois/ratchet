@@ -40,6 +40,9 @@ type Run struct {
 	lastFallback bool
 	// redReport holds the latest planned spec's before-work check results.
 	redReport string
+	// assessSkipped are the standing assessments the latest refresh left
+	// unrun because the budget ran out.
+	assessSkipped []int
 }
 
 // ErrStopped is returned by Loop when the run reaches a phase needing a human
@@ -528,6 +531,10 @@ type promptData struct {
 	RoadmapFile, OutRoadmap            string
 	RoadmapMaxItems                    int
 	Deadline                           string // local clock time the worker is stopped
+	// Assessments (planner): the briefing of results to weigh, the full
+	// log, where to commission more and how many one-off rounds remain.
+	Assessments, AssessmentsLog, OutAssessments   string
+	AssessRoundsLeft, MaxAssessments, MaxStanding int
 }
 
 // fsNote tells an agent the filesystem contract ratchet imposes under the
@@ -614,6 +621,8 @@ const (
 	outConcerns  = "CONCERNS.md"
 	outDeadEnds  = "DEAD_ENDS.md"
 	outCuration  = "CURATION.md"
+	// outAssessments is where a planner commissions assessments.
+	outAssessments = "ASSESSMENTS.md"
 )
 
 // roadmapMaxItems caps the planner's advisory roadmap: step 1 is the
@@ -668,6 +677,7 @@ func (r *Run) prepareOutKeep(role string, d *promptData, seed map[string]string,
 	d.OutConcerns = filepath.Join(dir, outConcerns)
 	d.OutDeadEnds, d.OutCuration = filepath.Join(dir, outDeadEnds), filepath.Join(dir, outCuration)
 	d.OutDeclined = filepath.Join(dir, outDeclined)
+	d.OutAssessments = filepath.Join(dir, outAssessments)
 	return dir, nil
 }
 
@@ -936,11 +946,23 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	r.S.WorkerTrace, r.S.WorkerTraceVerdict = "", ""
 	_ = os.Remove(r.P.Done())
 	_ = os.Remove(r.P.Spec(r.S.Milestone))
+	// Observations the planner commissioned run first, so it plans on
+	// measured facts; standing ones only on the milestone's first round.
+	if err := r.refreshAssessments(ctx, r.S.AssessRounds == 0); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	d := r.baseData()
 	d.FilesystemNote = r.fsNote(config.RolePlanner)
 	d.History = r.history(8)
+	d.Assessments, d.AssessmentsLog = r.assessmentBriefing(), r.P.AssessmentLog()
+	d.AssessRoundsLeft = max(0, r.Cfg.Limits.AssessmentRounds-r.S.AssessRounds)
+	d.MaxAssessments, d.MaxStanding = maxAssessments, maxStanding
 
 	var parsed *spec.Milestone
+	var asked *spec.AssessmentRequest
 	seed := map[string]string{outState: r.P.StateDoc(), outRoadmap: r.P.Roadmap()}
 	out, err := r.invokeValidated(ctx, config.RolePlanner, r.P.PlannerPrompt(r.S.Milestone), d, seed, func(out string) error {
 		var errs []string
@@ -950,8 +972,28 @@ func (r *Run) stepPlan(ctx context.Context) error {
 		if err := validateConcerns(out); err != nil {
 			errs = append(errs, err.Error())
 		}
-		if nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate)) {
+		var aerr error
+		if asked, aerr = r.validateAssessments(out); aerr != nil {
+			errs = append(errs, aerr.Error())
+		}
+		committed := nonEmpty(filepath.Join(out, outSpec)) || nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate))
+		if asked.Has(spec.AssessOneOff) {
+			// A one-off is a question to settle BEFORE committing.
 			parsed = nil
+			if d.AssessRoundsLeft == 0 {
+				errs = append(errs, fmt.Sprintf("ASSESSMENTS.md commissions a one-off assessment, but this milestone has used its %d assessment round(s): remove the one-offs and plan with what is established (if a fact is still unknown, establishing it is the milestone)", r.Cfg.Limits.AssessmentRounds))
+			}
+			if committed {
+				errs = append(errs, "ASSESSMENTS.md commissions a one-off assessment, which settles a question BEFORE you commit, but you also wrote a spec, DONE.md or ESCALATE.md. Either empty those (ratchet runs the one-offs and calls you again with the results) or drop the one-offs")
+			}
+			if asked.Has(spec.AssessMilestone) {
+				errs = append(errs, "a milestone assessment attaches to the spec you write; commission it in the round that writes the spec, not alongside one-off questions")
+			}
+		} else if nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate)) {
+			parsed = nil
+			if asked.Has(spec.AssessMilestone) {
+				errs = append(errs, "a milestone assessment attaches to a milestone spec; you wrote DONE.md or ESCALATE.md instead, so remove it")
+			}
 		} else {
 			p := filepath.Join(out, outSpec)
 			m, err := spec.ParseMilestone(readFile(p))
@@ -986,12 +1028,35 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.S.PlansSinceDirection++
-	r.S.DirectionPending = false
-	r.S.Hygiene = nil
 	if err := r.raiseConcerns(config.RolePlanner, out); err != nil {
 		return err
 	}
+	newIDs, err := r.registerAssessments("planner", asked.New)
+	if err != nil {
+		return err
+	}
+	if err := r.cancelAssessments(fmt.Sprintf("the planner (m%03d)", r.S.Milestone), asked.Cancel); err != nil {
+		return err
+	}
+	if asked.Has(spec.AssessOneOff) {
+		// Not a plan yet: run the questions and call the planner again.
+		r.S.AssessRounds++
+		if err := r.runCommissioned(ctx, newIDs); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.ledger("assessment-round", fmt.Sprintf("round %d of %d: the planner asked %d question(s) before committing", r.S.AssessRounds, r.Cfg.Limits.AssessmentRounds, len(newIDs)))
+		return r.save()
+	}
+	r.S.AssessRounds = 0
+	if err := r.closeWeighed(fmt.Sprintf("the planner (m%03d)", r.S.Milestone)); err != nil {
+		return err
+	}
+	r.S.PlansSinceDirection++
+	r.S.DirectionPending = false
+	r.S.Hygiene = nil
 	dst := map[string]string{outState: r.P.StateDoc()}
 	// Keep only a valid roadmap: when the planner declares done or escalates
 	// it is not required to write one, and the last good one must survive.
@@ -1185,6 +1250,12 @@ func (r *Run) stepCheck(ctx context.Context) error {
 				fmt.Fprintf(r.Verbose, "[flag] %s: %s\n", f.Path, f.Reason)
 			}
 		}
+	}
+	if err := r.runMilestoneAssessments(ctx); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err := os.WriteFile(r.P.Diff(n, a), []byte(diff), 0o644); err != nil {
 		return err

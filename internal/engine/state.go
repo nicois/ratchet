@@ -110,6 +110,10 @@ type State struct {
 	Curations     int      `json:"curations,omitempty"`
 	Hygiene       []string `json:"hygiene,omitempty"`
 
+	// AssessRounds counts the current milestone's planning rounds that
+	// stopped to have one-off assessments run (see assessments.go).
+	AssessRounds int `json:"assess_rounds,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

@@ -73,6 +73,38 @@ planner)
     if [ "$mode" = badroadmap ] && [ -s "$out" ]; then touch "$od/KEPT"; fi
     printf '# Roadmap\nRevised because: fake planner m%s\n\n1. the milestone planned now\n2. a rough next step\n' "$RATCHET_MILESTONE" > "$od/ROADMAP.md"
   fi
+  # assess: m1's first round asks a one-off and registers a standing
+  # assessment; once it sees the results it plans with a milestone one.
+  # assessgreedy: asks one-offs until ratchet refuses another round.
+  # assessmixed: asks a one-off alongside a spec until told not to.
+  case $mode in assess|assessgreedy|assessmixed)
+    printf '# State\n\n## Done so far\n- planning\n' > "$od/STATE.md"
+    if grep -qx hi "$wd/hello.txt" 2>/dev/null; then echo "hello.txt contains hi" > "$od/DONE.md"; exit 0; fi
+    oneoff='## Assessment: what is md5("12345678")?
+Kind: oneoff
+```assess
+printf 12345678 | md5sum
+```
+'
+    spec='# Create hello.txt\n\n## Objective\nhi\n\n## Deliverable\nhello.txt\n\n## Out of scope\n- x\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n```\n'
+    if [ "$mode" = assess ] && ! grep -q 'Assessment results' "$RATCHET_PROMPT_FILE"; then
+      printf '%s\n## Assessment: README is still 2 bytes\nKind: standing\nInputs: README\n```assess\nwc -c < README\n```\n```selftest\nprintf abc | wc -c | grep -qx 3\n```\n' "$oneoff" > "$od/ASSESSMENTS.md"
+      exit 0
+    fi
+    if [ "$mode" = assessgreedy ] && ! grep -q 'has used its' "$RATCHET_PROMPT_FILE"; then
+      printf '%s' "$oneoff" > "$od/ASSESSMENTS.md"; exit 0
+    fi
+    if [ "$mode" = assessmixed ] && ! grep -q 'you also wrote a spec' "$RATCHET_PROMPT_FILE"; then
+      printf '%s' "$oneoff" > "$od/ASSESSMENTS.md"; printf "$spec" > "$out"; exit 0
+    fi
+    if [ "$mode" = assess ]; then
+      printf '## Assessment: what did the worker write?\nKind: milestone\n```assess\ncat hello.txt\n```\n```selftest\necho hi | grep -qx hi\n```\n' > "$od/ASSESSMENTS.md"
+    else
+      : > "$od/ASSESSMENTS.md"
+    fi
+    printf "$spec" > "$out"
+    exit 0
+  esac
   if [ "$mode" = plannerescalate ]; then
     printf '# State\n\n## Done so far\n- nothing\n' > "$od/STATE.md"
     printf 'Approval needed to download a 500 MB toolchain.\n' > "$od/ESCALATE.md"

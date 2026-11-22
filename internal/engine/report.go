@@ -38,10 +38,12 @@ type Status struct {
 	// Fallback lists the roles currently on their fallback model.
 	Fallback map[string]*FallbackHold `json:"fallback,omitempty"`
 	// Concerns are those still open (all of them: files.concerns).
-	Concerns         []Concern `json:"open_concerns,omitempty"`
-	Notches          []string  `json:"notches,omitempty"`
-	EscalationReason string    `json:"escalation_reason,omitempty"`
-	Roadmap          []string  `json:"roadmap,omitempty"`
+	Concerns []Concern `json:"open_concerns,omitempty"`
+	// Assessments are the live ones (all of them: files.assessments).
+	Assessments      []Assessment `json:"assessments,omitempty"`
+	Notches          []string     `json:"notches,omitempty"`
+	EscalationReason string       `json:"escalation_reason,omitempty"`
+	Roadmap          []string     `json:"roadmap,omitempty"`
 	// Recent are the last ledger events, oldest first (`ratchet log` has all).
 	Recent         []LedgerEntry `json:"recent,omitempty"`
 	Assets         []string      `json:"assets,omitempty"`
@@ -59,6 +61,9 @@ type Files struct {
 	Roadmap   string `json:"roadmap"`
 	Spec      string `json:"spec,omitempty"` // the current milestone's spec
 	Concerns  string `json:"concerns"`
+	// Assessments is the registry; AssessmentLog every run's output.
+	Assessments   string `json:"assessments"`
+	AssessmentLog string `json:"assessment_log"`
 	// RoundUp is what the run was for and how it ended (complete or
 	// escalated runs only; also the branch's last commit in a git run).
 	RoundUp string `json:"round_up,omitempty"`
@@ -90,6 +95,14 @@ func (r *Run) Status() Status {
 		}
 	}
 	s.Concerns, s.Files.Concerns = r.openConcerns(), r.P.Concerns()
+	s.Files.Assessments, s.Files.AssessmentLog = r.P.Assessments(), r.P.AssessmentLog()
+	if as, err := r.Assessments(); err == nil {
+		for _, a := range as {
+			if a.live() {
+				s.Assessments = append(s.Assessments, a)
+			}
+		}
+	}
 	if LoadSettings(r.P).DirectionRequested {
 		s.DirectionDueIn = 0
 	}
@@ -224,6 +237,12 @@ func (s Status) Text() string {
 		b.WriteString("  concerns (open; closed by direction reviews or the curator):\n")
 		for _, c := range s.Concerns {
 			fmt.Fprintf(&b, "    %s\n", truncate(oneLine(c.Line()), 200))
+		}
+	}
+	if len(s.Assessments) > 0 {
+		b.WriteString("  assessments (`ratchet assess` for results):\n")
+		for _, a := range s.Assessments {
+			fmt.Fprintf(&b, "    %s\n", truncate(oneLine(a.Line()), 200))
 		}
 	}
 	if len(s.Roadmap) > 0 {

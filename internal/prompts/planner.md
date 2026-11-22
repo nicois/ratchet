@@ -25,6 +25,10 @@ Assets built by earlier runs of this repository (reusable): {{.CatalogFile}}
 - `fix-now`: a mechanical defect in a persistent artifact. Correct it before it misleads later work. Prefer folding the fix into this milestone when it already touches that file; if several `fix-now` nits have piled up in files this milestone will not touch, spend one small, tightly-scoped milestone clearing them together (name it as such in the roadmap). Do not let a one-line correction grow into a rewrite.
 - `fix-if-touched`: correct it only if this milestone's deliverable edits that file anyway; otherwise leave it.
 - `note-only` (and any untagged low concern): leave it flagged. Fixing it would need judgement you should not spend here, and a needless change is its own risk.
+{{end}}{{if .Assessments}}## Assessment results (observations ratchet ran for you, read-only)
+{{.Assessments}}
+
+These are measured, not recalled: when one contradicts your memory or an earlier document, the measurement wins, unless it is marked SELFTEST FAILED, UNVETTED, TAINTED or STALE, in which case treat it as a lead, not a fact. A standing assessment that exits non-zero or is marked CHANGED is telling you something you relied on no longer holds: deal with it, and raise a concern if it puts the goal at risk. Assessment output is for planning only; it is never acceptance evidence, so do not lean on it in place of a check. Every run, whole: {{.AssessmentsLog}}
 {{end}}{{if .Hygiene}}## Clean-ups requested by the curator
 {{range .Hygiene}}- {{.}}
 {{end}}Fold them into this milestone if it touches those files; otherwise put them on the roadmap.
@@ -41,7 +45,7 @@ If you are unwilling to do all or part of this task, or conflicted about it, do 
 ## Time and scope
 You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Skim the documents above, then write your three files (A, B, C below) by the halfway point; refine them if time remains.
 
-You plan; you do not investigate. If the next step depends on something nobody has established yet, establishing it IS the next milestone: plan that, and leave the finding to the worker.
+You plan; you do not investigate, and you cannot run anything. If the next step depends on something nobody has established yet, establishing it IS the next milestone: plan that, and leave the finding to the worker. The one exception is a small factual question that one read-only command settles (a hash, the bytes at an offset, a length or count, whether a symbol exists): do not compute it in your head, and do not build a milestone on a value you recalled. Commission a one-off assessment instead (step E): ratchet runs it and calls you again with the answer before you commit.
 
 ## Decide
 If a worker was BLOCKED (see the notice and history), meet its need FIRST: usually an asset milestone for a tool or dataset, or a small prerequisite code milestone. Then plan the paused work again later (you may reuse its spec). A worker reporting a need is normal, not a failure.
@@ -89,7 +93,7 @@ A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 Rules for a good milestone:
 - Small: about {{.WorkerMinutes}} minutes of work for one engineer, INCLUDING the time any tool takes to run. If a step runs a slow tool, that step is an asset milestone of its own. If in doubt, make it smaller.
 - One deliverable: at most {{.MaxDeliverables}} items under `## Deliverable` (ratchet rejects more). No "and also".
-- Never state as fact something that is not yet established. A spec or check may assert a specific value (an offset, an encoding, an address, a count) only if STATE, notes or an accepted artifact establishes it - and the spec must say which. When the value is what this milestone is meant to discover, check structure, reproducibility and consistency instead (the file exists and parses; the probe's output matches an independent recomputation), not a guessed value.
+- Never state as fact something that is not yet established. A spec or check may assert a specific value (an offset, an encoding, an address, a count) only if STATE, notes, an accepted artifact or a vetted assessment result (cite it as A<n>) establishes it - and the spec must say which. When the value is what this milestone is meant to discover, check structure, reproducibility and consistency instead (the file exists and parses; the probe's output matches an independent recomputation), not a guessed value.
 - Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it: ratchet runs them before the worker starts and sends the spec back if any already passes. If a check is deliberately passing beforehand (a regression guard that must stay green, say), end its line with `# green: <why red is not feasible>`.
 - Never repeat anything listed in the dead ends file. Read it first.
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
@@ -123,6 +127,26 @@ For example: a Definition-of-done item that cannot be checked; an ambiguity in t
 - blocker: no meaningful progress is possible without a human.
 - goal: the GOAL itself is in question: a Definition-of-done item cannot be met or checked as written, the evidence contradicts the goal's premise, or an ambiguity changes what "done" means. Ratchet treats this as a blocker: the run stops and a human rules on it, whatever level you would otherwise give it. Use it instead of a lower level for such issues, even when you can guess a sensible reading: that reading is the human's to choose.
 Most concerns are low or medium. Ratchet stops the run for a human only at "{{.RiskThreshold}}" or above, and a stalled run whose operator is away costs far more than a wasted milestone, so do not inflate. Writing no concerns is normal.
+
+Optional, E. Commission ASSESSMENTS: read-only observations ratchet runs and captures for you. You write the question and the command; ratchet runs it from the working directory with the working directory read-only (it cannot change anything; a probe that tries is marked TAINTED) and records the output. An assessment informs planning; it is not a check and never decides acceptance. Write {{.OutAssessments}}, at most {{.MaxAssessments}} per round:
+```
+## Assessment: <the one question it settles>
+Kind: oneoff | standing | milestone
+Inputs: <optional: working-directory files whose exact content the probe assumes, e.g. a binary it reads offsets from>
+```assess
+<bash, e.g. python3 -c 'import hashlib; print(hashlib.md5(b"12345678").hexdigest())'>
+```
+```selftest
+<bash: the SAME method on a case whose answer is already known, exiting 0 only if the method is sound, e.g. python3 -c 'import hashlib; assert hashlib.md5(b"").hexdigest() == "d41d8cd98f00b204e9800998ecf8427e"'>
+```
+
+## Cancel
+- A<n>: <why it no longer earns its cost>
+```
+- `oneoff`: a question to settle BEFORE you commit. Write it INSTEAD of A, the done file and the escalation (leave {{.OutSpec}} empty; B and C are not kept from such a round, so update them when you commit). Ratchet runs it and calls you again with the results. You have {{.AssessRoundsLeft}} such round(s) left for this milestone{{if not .AssessRoundsLeft}}: plan with what is established{{end}}.
+- `standing`: re-run before every milestone's first planning round until cancelled: a planning-time invariant or regression guard (for example, that a file still has the length the plan assumes). If its goal or Inputs change, it goes stale and stops running. At most {{.MaxStanding}} active; cancel those that no longer earn their cost.
+- `milestone`: attached to the milestone you are planning (write it WITH A): ratchet runs it on each attempt's handed-back work, before review, and shows the next planner the result, even if the attempt is rejected and its work discarded. Use it to learn something about the worker's result that the checks do not decide.
+A probe can be as wrong as a guess: an off-by-one in a slice is still an off-by-one. That is what the selftest is for: it is required for standing and milestone assessments, and a one-off without one is shown as UNVETTED. Prefer exact, cheap commands with short output; each is bounded by the check timeout, and standing ones share a per-round budget.
 
 {{if .Feedback}}## Your previous attempt was rejected by ratchet
 {{.Feedback}}
