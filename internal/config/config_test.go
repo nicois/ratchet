@@ -75,7 +75,7 @@ func TestToolsDefaultsAndOverride(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
 	p := filepath.Join(dir, "c.yaml")
-	os.WriteFile(p, []byte("roles:\n  planner:\n    tools: [read, bash]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
+	os.WriteFile(p, []byte("harness:\n  validate_tool: {name: \"\"}\nroles:\n  planner:\n    tools: [read, bash]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
 	c, _, err := Load(dir, p)
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +90,39 @@ func TestToolsDefaultsAndOverride(t *testing.T) {
 		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: got %q want %q", role, got, want)
 		}
+	}
+}
+
+func TestValidateToolArgs(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	p := filepath.Join(dir, "c.yaml")
+	os.WriteFile(p, []byte("roles:\n  planner:\n    tools: [read, ratchet_validate]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
+	c, _, err := Load(dir, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string][]string{
+		// already listed: not added twice
+		RolePlanner:  {"--tools=read,ratchet_validate", "-e", "{{.ValidateToolFile}}", "--model", "m"},
+		RoleAssessor: {"--tools=read,grep,glob,write,edit,ratchet_validate", "-e", "{{.ValidateToolFile}}"},
+		// harness defaults: the tool is loaded, no tools flag
+		RoleReviewer: {"-e", "{{.ValidateToolFile}}"},
+		// ratchet does not validate worker or consult output
+		RoleWorker:  nil,
+		RoleConsult: {"--tools=read,grep,glob,bash"},
+	}
+	for role, want := range cases {
+		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: got %q want %q", role, got, want)
+		}
+	}
+	// Neither the role's list nor the shared default may be modified in place.
+	if got := strings.Join(c.Roles[RoleAssessor].Tools, ","); strings.Contains(got, "ratchet_validate") {
+		t.Errorf("assessor tools mutated: %s", got)
+	}
+	if got := strings.Join(readOnlyTools, ","); strings.Contains(got, "ratchet_validate") {
+		t.Errorf("default tools mutated: %s", got)
 	}
 }
 

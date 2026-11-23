@@ -56,12 +56,14 @@ func (q *AssessmentRequest) Has(kind string) bool {
 }
 
 var (
-	assessHeadRE  = regexp.MustCompile(`(?i)^##\s+assess(?:ment)?\s*[:\-–—]\s*(\S.*)$`)
-	cancelHeadRE  = regexp.MustCompile(`(?i)^##\s+cancel\s*$`)
-	kindLineRE    = regexp.MustCompile(`(?i)^\**\s*kind\s*\**\s*:\s*\**\s*([a-z-]+)\s*\**\s*$`)
-	inputsLineRE  = regexp.MustCompile(`(?i)^\**\s*inputs?\s*\**\s*:\s*(.*)$`)
-	cancelLineRE  = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])?\s*\**\s*A(\d+)\s*\**\s*[:\-–—]\s*(\S.*)$`)
-	assessKindMap = map[string]string{"oneoff": AssessOneOff, "one-off": AssessOneOff, "standing": AssessStanding, "milestone": AssessMilestone}
+	assessHeadRE = regexp.MustCompile(`(?i)^##\s+assess(?:ment)?\s*[:\-–—]\s*(\S.*)$`)
+	cancelHeadRE = regexp.MustCompile(`(?i)^##\s+cancel\s*$`)
+	kindLineRE   = regexp.MustCompile(`(?i)^\**\s*kind\s*\**\s*:\s*\**\s*([a-z-]+)\s*\**\s*$`)
+	inputsLineRE = regexp.MustCompile(`(?i)^\**\s*inputs?\s*\**\s*:\s*(.*)$`)
+	// parentheticalRE matches "(...)" asides, innermost first.
+	parentheticalRE = regexp.MustCompile(`\([^()]*\)`)
+	cancelLineRE    = regexp.MustCompile(`(?i)^\s*(?:[-*+]|\d+[.)])?\s*\**\s*A(\d+)\s*\**\s*[:\-–—]\s*(\S.*)$`)
+	assessKindMap   = map[string]string{"oneoff": AssessOneOff, "one-off": AssessOneOff, "standing": AssessStanding, "milestone": AssessMilestone}
 )
 
 // ParseAssessments reads a planner's ASSESSMENTS.md:
@@ -148,7 +150,9 @@ func ParseAssessments(text string, max int) (*AssessmentRequest, error) {
 				continue
 			}
 			if m := inputsLineRE.FindStringSubmatch(t); m != nil {
-				for _, p := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+				// A parenthetical is prose about the inputs, not more inputs.
+				list := parentheticalRE.ReplaceAllString(m[1], " ")
+				for _, p := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
 					if p = strings.Trim(p, "`"); p != "" {
 						cur.Inputs = append(cur.Inputs, p)
 					}

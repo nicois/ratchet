@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,6 +83,34 @@ type Harness struct {
 	// Fallback is the alternate model a task is re-submitted to, unchanged,
 	// when the standard one declines it. Unset: a decline stops the run.
 	Fallback *Fallback `yaml:"fallback,omitempty"`
+	// ValidateTool is how the harness loads ratchet's validate tool, which
+	// the roles whose output ratchet validates call to check their files
+	// before they stop. Name "" disables it.
+	ValidateTool *ValidateTool `yaml:"validate_tool,omitempty"`
+}
+
+// ValidateTool describes how a harness loads ratchet's validate tool.
+type ValidateTool struct {
+	// Name is the tool's name, added to a role's tools list.
+	Name string `yaml:"name"`
+	// Args are spliced in at the "{{.ExtraArgs}}" marker for those roles,
+	// rendered like the command ({{.ValidateToolFile}} is the tool
+	// definition ratchet writes into the run directory).
+	Args []string `yaml:"args"`
+}
+
+// ValidatedRoles are the roles whose output files ratchet validates when
+// the agent stops, so they get the validate tool.
+var ValidatedRoles = []string{RoleAssessor, RolePlanner, RoleReviewer, RoleDirection, RoleCurator}
+
+// ValidateToolFor returns the validate tool for role, or nil if the role
+// does not get it.
+func (c *Config) ValidateToolFor(role string) *ValidateTool {
+	v := c.Harness.ValidateTool
+	if v == nil || v.Name == "" || !slices.Contains(ValidatedRoles, role) {
+		return nil
+	}
+	return v
 }
 
 // Fallback overrides how a role is invoked while it uses the alternate
@@ -229,6 +258,10 @@ func Default() *Config {
 			},
 			EnvUnset:  []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"},
 			ToolsFlag: "--tools=",
+			ValidateTool: &ValidateTool{
+				Name: "ratchet_validate",
+				Args: []string{"-e", "{{.ValidateToolFile}}"},
+			},
 		},
 		Roles: map[string]*Role{},
 		Sandbox: Sandbox{
@@ -286,15 +319,24 @@ var defaultTools = map[string][]string{
 }
 
 // ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
-// tools flag (if the role has a tools list) followed by its extra_args.
+// tools flag (if the role has a tools list), the validate tool's args
+// (validated roles only) and its extra_args.
 func (c *Config) ArgsFor(role string) []string {
 	r := c.Roles[role]
 	if r == nil {
 		return nil
 	}
 	var a []string
+	v := c.ValidateToolFor(role)
 	if len(r.Tools) > 0 && c.Harness.ToolsFlag != "" {
-		a = append(a, c.Harness.ToolsFlag+strings.Join(r.Tools, ","))
+		tools := r.Tools
+		if v != nil && !slices.Contains(tools, v.Name) {
+			tools = append(slices.Clip(tools), v.Name)
+		}
+		a = append(a, c.Harness.ToolsFlag+strings.Join(tools, ","))
+	}
+	if v != nil {
+		a = append(a, v.Args...)
 	}
 	return append(a, r.ExtraArgs...)
 }
@@ -375,6 +417,9 @@ func (c *Config) merge(b []byte) error {
 	}
 	if over.Harness.ToolsFlag != "" {
 		c.Harness.ToolsFlag = over.Harness.ToolsFlag
+	}
+	if over.Harness.ValidateTool != nil {
+		c.Harness.ValidateTool = over.Harness.ValidateTool
 	}
 	for name, r := range over.Roles {
 		if r == nil {

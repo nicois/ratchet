@@ -49,3 +49,18 @@ func TestParseAssessmentsErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAssessmentInputsIgnoreParentheticals(t *testing.T) {
+	// From a real planner: the aside's "/tmp)" was taken as an input
+	// outside the working directory, and the run stopped for a human.
+	text := "## Assessment: lint clean?\nKind: oneoff\n" +
+		"Inputs: go.mod, `go.sum`, .golangci.yml (lint target = current worktree; the probe only writes its caches under /tmp)\n" +
+		"```assess\ngolangci-lint run\n```\n"
+	q, err := ParseAssessments(text, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(q.New[0].Inputs, "|"); got != "go.mod|go.sum|.golangci.yml" {
+		t.Fatalf("inputs %q", got)
+	}
+}

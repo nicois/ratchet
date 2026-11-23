@@ -36,6 +36,11 @@ type TemplateData struct {
 	MaxTimeSeconds int
 	Milestone      int
 	Attempt        int
+	// ValidateToolFile is ratchet's validate tool definition for the
+	// harness (harness.validate_tool); RatchetBin is the ratchet binary it
+	// runs.
+	ValidateToolFile string
+	RatchetBin       string
 }
 
 func (d TemplateData) env() []string {
@@ -51,31 +56,47 @@ func (d TemplateData) env() []string {
 		"RATCHET_MAX_TIME_SECONDS=" + strconv.Itoa(d.MaxTimeSeconds),
 		"RATCHET_MILESTONE=" + strconv.Itoa(d.Milestone),
 		"RATCHET_ATTEMPT=" + strconv.Itoa(d.Attempt),
+		"RATCHET_VALIDATE_TOOL_FILE=" + d.ValidateToolFile,
+		"RATCHET_BIN=" + d.RatchetBin,
 	}
 }
 
-// Render expands an argv template.
+// Render expands an argv template. The extra args spliced in at the
+// marker are rendered the same way.
 func Render(tmpl []string, extra []string, d TemplateData) ([]string, error) {
 	var out []string
 	for _, el := range tmpl {
+		els := []string{el}
 		if el == config.ExtraArgsMarker {
-			out = append(out, extra...)
-			continue
+			els = extra
 		}
-		t, err := template.New("arg").Option("missingkey=error").Parse(el)
-		if err != nil {
-			return nil, fmt.Errorf("command template %q: %w", el, err)
+		for _, el := range els {
+			s, err := renderArg(el, d)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s)
 		}
-		var b bytes.Buffer
-		if err := t.Execute(&b, d); err != nil {
-			return nil, fmt.Errorf("command template %q: %w", el, err)
-		}
-		out = append(out, b.String())
 	}
 	if len(out) == 0 {
 		return nil, errors.New("rendered command is empty")
 	}
 	return out, nil
+}
+
+func renderArg(el string, d TemplateData) (string, error) {
+	if !strings.Contains(el, "{{") {
+		return el, nil
+	}
+	t, err := template.New("arg").Option("missingkey=error").Parse(el)
+	if err != nil {
+		return "", fmt.Errorf("command template %q: %w", el, err)
+	}
+	var b bytes.Buffer
+	if err := t.Execute(&b, d); err != nil {
+		return "", fmt.Errorf("command template %q: %w", el, err)
+	}
+	return b.String(), nil
 }
 
 type Result struct {

@@ -96,10 +96,7 @@ func ParseMilestone(text string) (*Milestone, error) {
 		}
 	}
 	for _, l := range lines(secs["allowed paths"]) {
-		l = strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), "`")
-		if l != "" && !strings.HasPrefix(l, "#") {
-			m.AllowedPaths = append(m.AllowedPaths, l)
-		}
+		m.AllowedPaths = append(m.AllowedPaths, allowedPathsIn(l)...)
 	}
 	m.NamedPaths = namedPaths(secs["deliverable"], m.AllowedPaths)
 	if len(errs) > 0 {
@@ -311,6 +308,29 @@ func sections(text string) map[string]string {
 	flush()
 	return out
 }
+
+// allowedPathsIn returns the globs on one "## Allowed paths" line. A line
+// that quotes paths in backticks names exactly those, and the rest is prose
+// (e.g. "- `*_test.go` (root package)"); otherwise the glob is the line's
+// first word ("- REPORT.md - the summary").
+func allowedPathsIn(l string) []string {
+	l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- "))
+	if l == "" || strings.HasPrefix(l, "#") {
+		return nil
+	}
+	if q := backtickedRE.FindAllStringSubmatch(l, -1); len(q) > 0 {
+		var ps []string
+		for _, m := range q {
+			if p := strings.TrimSpace(m[1]); p != "" {
+				ps = append(ps, p)
+			}
+		}
+		return ps
+	}
+	return strings.Fields(l)[:1]
+}
+
+var backtickedRE = regexp.MustCompile("`([^`]+)`")
 
 func lines(text string) []string {
 	var out []string

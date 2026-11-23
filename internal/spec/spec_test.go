@@ -207,3 +207,15 @@ func TestParseCuration(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedPathsWithProse(t *testing.T) {
+	// From a real spec: the annotation made the whole line one glob that
+	// matched nothing, so every root test file was flagged.
+	m, err := ParseMilestone(goodSpec + "\n## Allowed paths\n- `*_test.go` (root package)\n- `cmd/a.go`, `cmd/b.go` - both halves\n- docs/x.md - the summary\n- # a comment\n\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(m.AllowedPaths, "|"); got != "*_test.go|cmd/a.go|cmd/b.go|docs/x.md" {
+		t.Fatalf("%q", m.AllowedPaths)
+	}
+}

@@ -35,30 +35,12 @@ func (r *Run) stepCurate(ctx context.Context) error {
 	d.Delivered = r.delivered()
 	d.CurationN, d.MaxHygiene = n, maxHygiene
 
-	openIDs := map[int]bool{}
-	var ids []string
-	for _, c := range r.openConcerns() {
-		openIDs[c.ID] = true
-		ids = append(ids, fmt.Sprintf("C%d", c.ID))
-	}
 	seed := map[string]string{outDeadEnds: r.P.DeadEnds(), outResources: r.P.Resources()}
 	var parsed *spec.Curation
 	out, err := r.invokeValidated(ctx, config.RoleCurator, filepath.Join(r.P.CurationDir(n), "prompt.md"), d, seed, func(out string) error {
-		c, perr := spec.ParseCuration(readFile(filepath.Join(out, outCuration)), maxHygiene)
-		errs := []error{perr}
-		for id := range c.Close {
-			if !openIDs[id] {
-				errs = append(errs, fmt.Errorf("C%d is not an open concern (open: %s)", id, strings.Join(ids, ", ")))
-			}
-		}
-		if de := strings.TrimSpace(readFile(filepath.Join(out, outDeadEnds))); !strings.HasPrefix(de, "# Dead ends") {
-			errs = append(errs, fmt.Errorf("%s must keep its \"# Dead ends\" heading and first line", filepath.Join(out, outDeadEnds)))
-		}
-		if !nonEmpty(filepath.Join(out, outResources)) {
-			errs = append(errs, fmt.Errorf("%s is missing or empty", filepath.Join(out, outResources)))
-		}
-		parsed = c
-		return errors.Join(errs...)
+		var perr error
+		parsed, perr = r.checkCuratorOut(out)
+		return perr
 	})
 	if ctx.Err() != nil {
 		return ctx.Err() // interrupted: the pass reruns next time

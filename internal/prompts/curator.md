@@ -2,7 +2,9 @@ You are the CURATOR for a ratchet run (pass {{.CurationN}}, made after each dire
 
 {{if .FilesystemNote}}{{.FilesystemNote}}
 {{end}}You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Write {{.OutCuration}} early and refine it.
-
+{{if .ValidateTool}}
+Call the `{{.ValidateTool}}` tool as soon as you have a first draft of your output files: it checks them exactly as ratchet will when you stop, and lists every problem. Fix what it reports and call it again; finish only when it says VALID. It takes no arguments.
+{{end}}
 ## Context
 - Goal: {{.GoalFile}}
 - What the planner believes is established: {{.StateFile}}

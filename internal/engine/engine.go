@@ -21,6 +21,7 @@ import (
 	"github.com/nicois/ratchet/internal/prompts"
 	"github.com/nicois/ratchet/internal/sandbox"
 	"github.com/nicois/ratchet/internal/spec"
+	"github.com/nicois/ratchet/internal/tools"
 )
 
 // Run is an open ratchet run.
@@ -501,10 +502,13 @@ type promptData struct {
 	DirectionFile, DirectionVerdict, DirectionRisk, DirectionInstruction string
 	OutDirection, RiskThreshold, OutConcerns                             string
 	OpenConcerns                                                         []string
-	MaxConcerns                                                          int
-	Milestones                                                           []string
-	Delivered                                                            string
-	DirectionEvery, DirectionN                                           int
+	// ValidateTool names the harness tool that checks the role's output
+	// files as ratchet will; "" when the role has none.
+	ValidateTool               string
+	MaxConcerns                int
+	Milestones                 []string
+	Delivered                  string
+	DirectionEvery, DirectionN int
 	// Curation.
 	CurationN, MaxHygiene                                      int
 	OutDeadEnds, OutCuration, OutDeclined                      string
@@ -742,6 +746,9 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	}
 	d.RoleMinutes = int(rc.MaxTime.Minutes())
 	d.Deadline = time.Now().Add(rc.MaxTime.Duration).Format("15:04 MST")
+	if v := cfg.ValidateToolFor(role); v != nil {
+		d.ValidateTool = v.Name
+	}
 	tmpl, err := prompts.Load(r.Cfg.PromptsDir, role)
 	if err != nil {
 		return nil, err
@@ -768,6 +775,11 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 		Milestone:      r.S.Milestone, Attempt: r.S.Attempt,
 		SessionDir: r.P.Session(r.S.Milestone, r.S.Attempt, role),
 	}
+	if cfg.ValidateToolFor(role) != nil {
+		if td.ValidateToolFile, td.RatchetBin, err = r.writeValidateTool(); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(td.SessionDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -792,6 +804,23 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 		r.logf("%s exited %d (timed out: %v); see %s", role, res.ExitCode, res.TimedOut, log)
 	}
 	return res, nil
+}
+
+// writeValidateTool (re)writes the harness's validate tool into the run
+// directory, where every role's sandbox can read it, and returns its path
+// and the ratchet binary it runs.
+func (r *Run) writeValidateTool() (file, bin string, err error) {
+	file = r.P.ValidateTool()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return "", "", err
+	}
+	if err := os.WriteFile(file, tools.OmpValidate, 0o644); err != nil {
+		return "", "", err
+	}
+	if bin, err = os.Executable(); err != nil {
+		return "", "", err
+	}
+	return file, bin, nil
 }
 
 // invokeValidated runs a role in a fresh OutDir (seeded from seed), checks
@@ -884,20 +913,7 @@ func (r *Run) stepAssess(ctx context.Context) error {
 	d := r.baseData()
 	d.FilesystemNote = r.fsNote(config.RoleAssessor)
 	seed := map[string]string{outGoal: r.P.Goal()}
-	out, err := r.invokeValidated(ctx, config.RoleAssessor, r.P.AssessPrompt(), d, seed, func(out string) error {
-		var errs []string
-		res, goal := filepath.Join(out, outResources), filepath.Join(out, outGoal)
-		if !nonEmpty(res) {
-			errs = append(errs, res+" is missing or empty")
-		}
-		if err := validateGoal(readFile(goal)); err != nil {
-			errs = append(errs, goal+": "+err.Error())
-		}
-		if len(errs) > 0 {
-			return errors.New(strings.Join(errs, "; "))
-		}
-		return nil
-	})
+	out, err := r.invokeValidated(ctx, config.RoleAssessor, r.P.AssessPrompt(), d, seed, r.checkAssessorOut)
 	if err != nil {
 		return err
 	}
@@ -966,55 +982,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	seed := map[string]string{outState: r.P.StateDoc(), outRoadmap: r.P.Roadmap()}
 	out, err := r.invokeValidated(ctx, config.RolePlanner, r.P.PlannerPrompt(r.S.Milestone), d, seed, func(out string) error {
 		var errs []string
-		if err := spec.ValidateState(readFile(filepath.Join(out, outState)), r.Cfg.Limits.MaxStateLines); err != nil {
-			errs = append(errs, err.Error())
-		}
-		if err := validateConcerns(out); err != nil {
-			errs = append(errs, err.Error())
-		}
-		var aerr error
-		if asked, aerr = r.validateAssessments(out); aerr != nil {
-			errs = append(errs, aerr.Error())
-		}
-		committed := nonEmpty(filepath.Join(out, outSpec)) || nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate))
-		if asked.Has(spec.AssessOneOff) {
-			// A one-off is a question to settle BEFORE committing.
-			parsed = nil
-			if d.AssessRoundsLeft == 0 {
-				errs = append(errs, fmt.Sprintf("ASSESSMENTS.md commissions a one-off assessment, but this milestone has used its %d assessment round(s): remove the one-offs and plan with what is established (if a fact is still unknown, establishing it is the milestone)", r.Cfg.Limits.AssessmentRounds))
-			}
-			if committed {
-				errs = append(errs, "ASSESSMENTS.md commissions a one-off assessment, which settles a question BEFORE you commit, but you also wrote a spec, DONE.md or ESCALATE.md. Either empty those (ratchet runs the one-offs and calls you again with the results) or drop the one-offs")
-			}
-			if asked.Has(spec.AssessMilestone) {
-				errs = append(errs, "a milestone assessment attaches to the spec you write; commission it in the round that writes the spec, not alongside one-off questions")
-			}
-		} else if nonEmpty(filepath.Join(out, outDone)) || nonEmpty(filepath.Join(out, outEscalate)) {
-			parsed = nil
-			if asked.Has(spec.AssessMilestone) {
-				errs = append(errs, "a milestone assessment attaches to a milestone spec; you wrote DONE.md or ESCALATE.md instead, so remove it")
-			}
-		} else {
-			p := filepath.Join(out, outSpec)
-			m, err := spec.ParseMilestone(readFile(p))
-			if err != nil {
-				errs = append(errs, p+": "+err.Error())
-			}
-			if err := spec.ValidateRoadmap(readFile(filepath.Join(out, outRoadmap)), roadmapMaxItems); err != nil {
-				errs = append(errs, err.Error())
-			}
-			if m != nil && m.Deliverables > r.Cfg.Limits.MaxDeliverables {
-				errs = append(errs, fmt.Sprintf("## Deliverable lists %d items; the limit is %d. A milestone must be small enough for one worker in %d minutes: split it and plan only the first piece now", m.Deliverables, r.Cfg.Limits.MaxDeliverables, int(r.Cfg.Roles[config.RoleWorker].MaxTime.Minutes())))
-			}
-			if m != nil && m.Kind == spec.KindAsset {
-				if man, merr := r.manifest(); merr == nil {
-					if _, exists := man.Get(m.Asset); exists {
-						errs = append(errs, fmt.Sprintf("asset %q already exists in this run and assets are immutable; choose a new name (e.g. %s-v2)", m.Asset, m.Asset))
-					}
-				}
-			}
-			parsed = m
-		}
+		parsed, asked, errs = r.checkPlannerOut(out)
 		if len(errs) == 0 && parsed != nil {
 			if err := r.redFirst(ctx, parsed); err != nil {
 				errs = append(errs, err.Error())
@@ -1276,10 +1244,7 @@ func (r *Run) stepReview(ctx context.Context) error {
 	var rev *spec.Review
 	out, err := r.invokeValidated(ctx, config.RoleReviewer, r.P.Prompt(n, a, config.RoleReviewer), d, nil, func(out string) error {
 		var err error
-		rev, err = spec.ParseReview(readFile(filepath.Join(out, outReview)))
-		if cerr := validateConcerns(out); cerr != nil {
-			err = errors.Join(err, cerr)
-		}
+		rev, err = checkReviewerOut(out)
 		return err
 	})
 	if ctx.Err() != nil {

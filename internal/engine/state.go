@@ -144,9 +144,12 @@ func (p Paths) Refine() string  { return filepath.Join(p.Dir, "refine") }
 func (p Paths) DirectionPrompt(n int) string {
 	return filepath.Join(p.Dir, "direction", fmt.Sprintf("prompt-%03d.md", n))
 }
-func (p Paths) Done() string         { return filepath.Join(p.Dir, "DONE.md") }
-func (p Paths) GoalChecks() string   { return filepath.Join(p.Dir, "goal-checks.md") }
-func (p Paths) Logs() string         { return filepath.Join(p.Dir, "logs") }
+func (p Paths) Done() string       { return filepath.Join(p.Dir, "DONE.md") }
+func (p Paths) GoalChecks() string { return filepath.Join(p.Dir, "goal-checks.md") }
+func (p Paths) Logs() string       { return filepath.Join(p.Dir, "logs") }
+
+// ValidateTool is where ratchet writes the harness's validate tool.
+func (p Paths) ValidateTool() string { return filepath.Join(p.Dir, "tools", "ratchet-validate.ts") }
 func (p Paths) RunnerLog() string    { return filepath.Join(p.Dir, "logs", "runner.log") }
 func (p Paths) AssessPrompt() string { return filepath.Join(p.Dir, "prompt-assessor.md") }
 

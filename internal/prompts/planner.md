@@ -44,7 +44,9 @@ If you are unwilling to do all or part of this task, or conflicted about it, do 
 
 ## Time and scope
 You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Skim the documents above, then write your three files (A, B, C below) by the halfway point; refine them if time remains.
-
+{{if .ValidateTool}}
+Call the `{{.ValidateTool}}` tool as soon as you have a first draft of your output files: it checks them exactly as ratchet will when you stop, and lists every problem. Fix what it reports and call it again; finish only when it says VALID. It takes no arguments.
+{{end}}
 You plan; you do not investigate, and you cannot run anything. If the next step depends on something nobody has established yet, establishing it IS the next milestone: plan that, and leave the finding to the worker. The one exception is a small factual question that one read-only command settles (a hash, the bytes at an offset, a length or count, whether a symbol exists): do not compute it in your head, and do not build a milestone on a value you recalled. Commission a one-off assessment instead (step E): ratchet runs it and calls you again with the answer before you commit.
 
 ## Decide

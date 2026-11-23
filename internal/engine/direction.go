@@ -64,11 +64,7 @@ func (r *Run) stepDirection(ctx context.Context) error {
 	var parsed *spec.Direction
 	out, err := r.invokeValidated(ctx, config.RoleDirection, r.P.DirectionPrompt(n), d, nil, func(out string) error {
 		var perr error
-		text := readFile(filepath.Join(out, outDirection))
-		parsed, perr = spec.ParseDirection(text)
-		if len(d.OpenConcerns) > 0 && spec.Section(text, "Concerns reviewed") == "" {
-			perr = errors.Join(perr, errors.New("there are open concerns but section \"## Concerns reviewed\" is missing: give one line per concern, `- C<n>: addressed|open - <why>`"))
-		}
+		parsed, perr = r.checkDirectionOut(out)
 		return perr
 	})
 	if ctx.Err() != nil {

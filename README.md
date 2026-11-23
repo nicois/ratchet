@@ -465,6 +465,14 @@ each one.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates. The retry keeps the first
   try's files to repair, and if the first try ran out of time it is told so.
+- **Agents can check their own output before they stop**: the assessor,
+  planner, reviewer, direction reviewer and curator get a `ratchet_validate`
+  tool that runs exactly the validation ratchet applies when they exit (`ratchet
+  tool validate`) and lists every problem, so a format error is fixed in
+  seconds while the agent still has its context, instead of costing a retry by
+  a fresh agent. It reads the run state and never writes. The tool is an omp
+  extension ratchet writes to `<run dir>/tools/ratchet-validate.ts` and loads
+  with `-e` (`harness.validate_tool`); validation after exit still applies.
 - **Tool allow-lists**: the assessor, planner, reviewer, direction reviewer and curator get only
   `read, grep, glob, write, edit` (no shell, code execution, web search or
   subagents), so they cannot drift into doing a worker's job; the sandbox
@@ -536,14 +544,20 @@ built-in defaults → `$XDG_CONFIG_HOME/ratchet/config.yaml` (default `~/.config
 harness:
   # argv template used for every role. Elements are Go text/templates over:
   #   .Role .Workdir .RunDir .OutDir .PromptFile .OutputFile .SessionDir .AssetsDir
-  #   .MaxTimeSeconds .Milestone .Attempt
-  # The element "{{.ExtraArgs}}" expands to the role's tools flag, then its extra_args.
+  #   .MaxTimeSeconds .Milestone .Attempt .ValidateToolFile .RatchetBin
+  # The element "{{.ExtraArgs}}" expands to the role's tools flag, the validate
+  # tool's args, then its extra_args (rendered the same way).
   # The same values are exported as RATCHET_ROLE, RATCHET_WORKDIR, RATCHET_RUN_DIR, ...
   command: [omp, -p, --session-dir, "{{.SessionDir}}", --no-title, --cwd, "{{.Workdir}}", --add-dir, "{{.RunDir}}",
             --max-time, "{{.MaxTimeSeconds}}", --auto-approve, "{{.ExtraArgs}}", "@{{.PromptFile}}"]
   env: {}
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
   tools_flag: "--tools="     # a role's tools list becomes --tools=read,grep,...
+  # How the harness loads ratchet's validate tool for the roles whose output it
+  # validates. The name joins the role's tools list; args are spliced in at
+  # "{{.ExtraArgs}}" ({{.ValidateToolFile}} is the omp extension ratchet writes
+  # into the run dir). {name: ""} turns it off, e.g. for a harness without -e.
+  validate_tool: {name: ratchet_validate, args: [-e, "{{.ValidateToolFile}}"]}
   # interactive_command: [...]  # for `ratchet consult`/`refine`; default: command minus -p and --max-time
   # fallback: {extra_args: [--model, other]}  # model a declined task is re-submitted to
 

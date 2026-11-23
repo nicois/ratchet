@@ -78,6 +78,10 @@ Usage:
   ratchet sandbox [--role ROLE] [--print] -- CMD...
                             run CMD in a role's sandbox for the current run
                             (default role: worker), to debug what a harness needs
+  ratchet tool validate [--role ROLE] [--out DIR]
+                            for agents: check a role's output files as ratchet
+                            will when the agent stops (defaults from the
+                            agent's RATCHET_* environment); exit 0 if valid
   ratchet version
 
 Common flags: --run-dir DIR (default: the current run for this repo/dir), --config FILE
@@ -146,6 +150,8 @@ func main() {
 		code, err = cmdAssets(args)
 	case "assess":
 		code, err = cmdAssess(args)
+	case "tool":
+		code, err = cmdTool(args)
 	case "version", "--version":
 		fmt.Println("ratchet", version)
 	case "help", "-h", "--help":
