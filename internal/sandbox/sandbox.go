@@ -8,6 +8,8 @@
 //  3. ratchet's own paths re-exposed read-only (they may live under /tmp)
 //  4. configured writable paths (e.g. the harness's state and caches)
 //  5. configured read-only carve-outs inside those (config, skills, plugins)
+//     5b. scratch directories: writable through a private overlay whose
+//     writes are discarded on exit
 //  6. the worktree: writable for the worker and checks, else read-only
 //  7. the worktree's .git marker and the run directory: read-only
 //  8. the role's output directory: writable
@@ -102,6 +104,12 @@ func Wrap(cfg config.Sandbox, s Spec, argv []string) ([]string, error) {
 		p = expand(p, home)
 		a = append(a, "--ro-bind-try", p, p)
 	}
+	for _, p := range cfg.Scratch {
+		p = expand(p, home)
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			a = append(a, "--overlay-src", p, "--tmp-overlay", p)
+		}
+	}
 	if s.WorkdirWritable {
 		a = append(a, "--bind", s.Workdir, s.Workdir)
 	}
@@ -166,5 +174,9 @@ func Describe(cfg config.Sandbox) string {
 		net = "none"
 	}
 	w := append([]string{"worktree (worker and checks only)", "role output dir"}, cfg.Writable...)
-	return fmt.Sprintf("bwrap (writable: %s; network: %s)", strings.Join(w, ", "), net)
+	d := fmt.Sprintf("bwrap (writable: %s", strings.Join(w, ", "))
+	if len(cfg.Scratch) > 0 {
+		d += fmt.Sprintf("; writable, discarded on exit: %s", strings.Join(cfg.Scratch, ", "))
+	}
+	return d + fmt.Sprintf("; network: %s)", net)
 }

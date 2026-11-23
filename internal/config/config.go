@@ -222,6 +222,13 @@ type Sandbox struct {
 	// config, skills and plugins, so an agent cannot plant code that runs
 	// later outside the sandbox.
 	ReadOnly []string `yaml:"read_only,omitempty"`
+	// Scratch directories look writable inside the sandbox, but every write
+	// lands in a private overlay discarded when the process exits. They are
+	// mounted after ReadOnly, so a scratch path inside a read-only one wins.
+	// For a tool that insists on writing where an agent must not leave
+	// anything behind, e.g. the harness's native-addon cache, which runs
+	// later outside the sandbox. Needs bubblewrap 0.9+.
+	Scratch []string `yaml:"scratch,omitempty"`
 	// Hide replaces paths with empty ones (secrets the agent does not need).
 	Hide []string `yaml:"hide,omitempty"`
 	// UnshareNet removes network access entirely (breaks remote model APIs
@@ -274,7 +281,11 @@ func Default() *Config {
 				"~/.omp/plugins", "~/.omp/skills", "~/.omp/natives",
 				"~/.omp/update", "~/.omp/profiles", "~/.omp/.git",
 			},
-			Hide: []string{"~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh"},
+			// omp touches (and may extract) its native addon here at
+			// startup and fails if it cannot; what an agent writes must not
+			// persist, since the addon is later loaded outside the sandbox.
+			Scratch: []string{"~/.omp/natives"},
+			Hide:    []string{"~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh"},
 		},
 		Limits: Limits{
 			MaxIterations:         20,
@@ -456,6 +467,9 @@ func (c *Config) merge(b []byte) error {
 	}
 	if sb.ReadOnly != nil {
 		c.Sandbox.ReadOnly = sb.ReadOnly
+	}
+	if sb.Scratch != nil {
+		c.Sandbox.Scratch = sb.Scratch
 	}
 	if sb.Hide != nil {
 		c.Sandbox.Hide = sb.Hide

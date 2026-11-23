@@ -604,6 +604,7 @@ sandbox:
   mode: bwrap                 # default: none
   writable: [~/.omp, ~/.cache]                  # the harness's state, toolchain caches
   read_only: [~/.omp/agent/config.yml, ~/.omp/agent/skills, ~/.omp/plugins, ...]
+  scratch: [~/.omp/natives]   # look writable, but writes are discarded on exit
   hide: [~/.ssh, ~/.gnupg, ~/.aws, ~/.config/gh] # replaced by empty read-only dirs
   unshare_net: false          # true also blocks localhost model servers
   extra_args: []              # appended to the bwrap command line
@@ -621,7 +622,13 @@ namespaces). The filesystem is read-only except:
 `/tmp` is private, the agent runs in its own PID namespace (it and all its
 children die with ratchet), and `read_only` re-protects paths inside `writable`
 ones. The defaults keep omp's config, skills, plugins and memories read-only,
-so an agent cannot plant something that runs later outside the sandbox. Because
+so an agent cannot plant something that runs later outside the sandbox.
+`scratch` directories are for tools that insist on writing somewhere an agent
+must not leave anything: they are mounted over a private overlay (bubblewrap
+0.9+), so writes succeed but vanish when the process exits. omp touches its
+native-addon cache at startup and fails if it cannot (since 19.x), yet that
+addon is later loaded outside the sandbox, so `~/.omp/natives` is scratch by
+default; scratch wins over a `read_only` entry for the same path. Because
 the git directory is read-only, agents can `git diff`/`log`/`status` but not
 commit, stash or reset.
 
