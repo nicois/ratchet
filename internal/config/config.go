@@ -87,6 +87,12 @@ type Harness struct {
 	// the roles whose output ratchet validates call to check their files
 	// before they stop. Name "" disables it.
 	ValidateTool *ValidateTool `yaml:"validate_tool,omitempty"`
+	// ResumeArgs are spliced in at the "{{.ExtraArgs}}" marker when a role
+	// that ran out of time is retried, so the harness continues the
+	// stopped session (kept in {{.SessionDir}}) instead of starting over
+	// and repeating its research. [] disables resuming: every retry starts
+	// fresh.
+	ResumeArgs []string `yaml:"resume_args,omitempty"`
 }
 
 // ValidateTool describes how a harness loads ratchet's validate tool.
@@ -269,6 +275,7 @@ func Default() *Config {
 				Name: "ratchet_validate",
 				Args: []string{"-e", "{{.ValidateToolFile}}"},
 			},
+			ResumeArgs: []string{"--continue"},
 		},
 		Roles: map[string]*Role{},
 		Sandbox: Sandbox{
@@ -431,6 +438,9 @@ func (c *Config) merge(b []byte) error {
 	}
 	if over.Harness.ValidateTool != nil {
 		c.Harness.ValidateTool = over.Harness.ValidateTool
+	}
+	if over.Harness.ResumeArgs != nil {
+		c.Harness.ResumeArgs = over.Harness.ResumeArgs
 	}
 	for name, r := range over.Roles {
 		if r == nil {

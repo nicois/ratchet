@@ -45,7 +45,7 @@ func TestRedGreen(t *testing.T) {
 	if r.S.Phase != PhaseComplete {
 		t.Fatalf("phase %s: %s", r.S.Phase, r.S.EscalationReason)
 	}
-	first := readFile(r.P.PlannerPrompt(1))
+	first := readFile(retryPrompt(r.P.PlannerPrompt(1)))
 	if !strings.Contains(first, "already PASS before any work") || !strings.Contains(first, "`test -s README`") {
 		t.Fatalf("the planner was not told which check is already green:\n%s", first)
 	}

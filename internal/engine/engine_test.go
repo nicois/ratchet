@@ -709,7 +709,7 @@ func TestOversizedSpecBouncedToPlanner(t *testing.T) {
 	if r.S.Phase != PhaseComplete {
 		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
 	}
-	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "## Deliverable lists 4 items; the limit is 3") {
+	if p := readFile(retryPrompt(r.P.PlannerPrompt(1))); !strings.Contains(p, "## Deliverable lists 4 items; the limit is 3") {
 		t.Fatalf("planner retry lacks the deliverable feedback:\n%s", p)
 	}
 }
@@ -761,7 +761,7 @@ func TestRoadmap(t *testing.T) {
 		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
 	}
 	// The first roadmap lacked a reason and was sent back.
-	if p := readFile(r.P.PlannerPrompt(1)); !strings.Contains(p, "ROADMAP.md must contain a line `Revised because") {
+	if p := readFile(retryPrompt(r.P.PlannerPrompt(1))); !strings.Contains(p, "ROADMAP.md must contain a line `Revised because") {
 		t.Fatal("planner was not told its roadmap lacked a reason")
 	}
 	// The retry repaired the first try's files rather than starting over.

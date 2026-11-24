@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +20,10 @@ type CheckResult struct {
 	TimedOut bool
 	Duration time.Duration
 	Output   string
+	// Env, for a failed check, says why the failure looks environmental
+	// (writes outside the working directory refused) rather than a fault in
+	// the work; "" otherwise.
+	Env string
 }
 
 const maxCheckOutput = 3000
@@ -36,6 +42,9 @@ func RunChecks(ctx context.Context, dir string, cmds []string, timeout time.Dura
 		r := runCheck(ctx, dir, c, timeout, wrap, env)
 		if r.ExitCode != 0 {
 			all = false
+			if ps := refusedWrites(r.Output, dir); len(ps) > 0 {
+				r.Env = envDiagnosis(ps, wrap != nil)
+			}
 		}
 		out = append(out, r)
 	}
@@ -103,7 +112,11 @@ func FormatChecks(title string, rs []CheckResult, pass bool) string {
 		if r.TimedOut {
 			status = "FAIL (timed out)"
 		}
-		fmt.Fprintf(&b, "\n## %d. `%s`\n%s — exit %d in %s\n\n```\n%s\n```\n", i+1, r.Command, status, r.ExitCode, r.Duration.Round(time.Millisecond), strings.TrimRight(r.Output, "\n"))
+		fmt.Fprintf(&b, "\n## %d. `%s`\n%s — exit %d in %s\n", i+1, r.Command, status, r.ExitCode, r.Duration.Round(time.Millisecond))
+		if r.Env != "" {
+			fmt.Fprintf(&b, "\n> **ratchet: %s**\n", r.Env)
+		}
+		fmt.Fprintf(&b, "\n```\n%s\n```\n", strings.TrimRight(r.Output, "\n"))
 	}
 	return b.String()
 }
@@ -112,8 +125,76 @@ func failedSummary(rs []CheckResult) string {
 	var f []string
 	for _, r := range rs {
 		if r.ExitCode != 0 {
-			f = append(f, fmt.Sprintf("`%s` (exit %d)", r.Command, r.ExitCode))
+			if r.Env != "" {
+				f = append(f, fmt.Sprintf("`%s` (exit %d; %s)", r.Command, r.ExitCode, r.Env))
+			} else {
+				f = append(f, fmt.Sprintf("`%s` (exit %d)", r.Command, r.ExitCode))
+			}
 		}
 	}
 	return strings.Join(f, ", ")
+}
+
+// envFailures returns the environment diagnoses of the failed checks.
+func envFailures(rs []CheckResult) []string {
+	var out []string
+	for _, r := range rs {
+		if r.ExitCode != 0 && r.Env != "" {
+			out = append(out, fmt.Sprintf("`%s`: %s", r.Command, r.Env))
+		}
+	}
+	return out
+}
+
+var (
+	refusedRE  = regexp.MustCompile(`(?i)read-only file system|permission denied|\bEROFS\b|\bEACCES\b`)
+	absPathRE  = regexp.MustCompile(`(?:^|[\s'"(=:\x60])(/[^\s'"():,;\x60]+)`)
+	maxRefused = 3
+)
+
+// refusedWrites finds paths outside dir that a check's output says could
+// not be written ("read-only file system", "permission denied"). Under the
+// sandbox everything outside the working directory is read-only, so such a
+// failure is the environment's, and no change to the work can fix it.
+// Paths under dir, /tmp, /dev and /proc are ignored.
+func refusedWrites(output, dir string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(output, "\n") {
+		if !refusedRE.MatchString(line) {
+			continue
+		}
+		for _, m := range absPathRE.FindAllStringSubmatch(line, -1) {
+			p := filepath.Clean(m[1])
+			if seen[p] || within(p, dir) || within(p, "/tmp") || within(p, "/dev") || within(p, "/proc") {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+			if len(out) == maxRefused {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func within(p, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	dir = filepath.Clean(dir)
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+func envDiagnosis(paths []string, sandboxed bool) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = "`" + p + "`"
+	}
+	s := "this looks like an ENVIRONMENT failure, not a fault in the work: writing to " + strings.Join(quoted, ", ") + " was refused (outside the working directory)"
+	if sandboxed {
+		s += "; under ratchet's sandbox only the paths in sandbox.writable are writable there, and only a human can change that"
+	}
+	return s
 }

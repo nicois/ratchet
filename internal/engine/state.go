@@ -62,6 +62,8 @@ type State struct {
 	ChecksPassed   bool   `json:"checks_passed"`
 	// WorkerOutOfTime records that the latest worker used its whole budget.
 	WorkerOutOfTime bool `json:"worker_out_of_time,omitempty"`
+	// WorkerExit describes how the latest worker's session ended.
+	WorkerExit string `json:"worker_exit,omitempty"`
 	// StuckRetries counts this milestone's attempts retried because the
 	// worker stalled or looped; WorkerNotice is the next worker's note
 	// about it. WorkerTrace/WorkerTraceVerdict summarise the latest

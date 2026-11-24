@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -41,6 +42,9 @@ type TemplateData struct {
 	// runs.
 	ValidateToolFile string
 	RatchetBin       string
+	// Resume continues the session already in SessionDir: harness.resume_args
+	// are spliced in at the "{{.ExtraArgs}}" marker.
+	Resume bool
 }
 
 func (d TemplateData) env() []string {
@@ -192,7 +196,11 @@ func (w *Watchdog) watch(ctx context.Context, stalled *atomic.Bool, cancel func(
 //
 // watch, if non-nil, stops the agent early when it goes quiet.
 func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer, wrap func([]string) ([]string, error), watch *Watchdog) (*Result, error) {
-	argv, err := Render(cfg.CommandFor(d.Role), cfg.ArgsFor(d.Role), d)
+	extra := cfg.ArgsFor(d.Role)
+	if d.Resume {
+		extra = append(slices.Clip(cfg.Harness.ResumeArgs), extra...)
+	}
+	argv, err := Render(cfg.CommandFor(d.Role), extra, d)
 	if err != nil {
 		return nil, err
 	}

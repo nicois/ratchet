@@ -8,7 +8,8 @@ You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of
 - Change flags computed by ratchet (address EVERY flag in your Reason): {{.FlagsFile}}
 - The same checks run before the work, when they should have failed (red/green; may be missing): {{.RedChecksFile}}
 - Worker's handoff notes (may be missing or wrong): {{.HandoffFile}}
-- Working directory, to inspect: {{.Workdir}}
+{{if .WorkerExit}}- How the worker's session ended (measured by ratchet; trust this over the handoff): {{.WorkerExit}}
+{{end}}- Working directory, to inspect: {{.Workdir}}
 
 You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Write {{.OutReview}} early with your current verdict and revise it as you go.
 {{if .ValidateTool}}

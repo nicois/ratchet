@@ -535,6 +535,11 @@ type promptData struct {
 	RoadmapFile, OutRoadmap            string
 	RoadmapMaxItems                    int
 	Deadline                           string // local clock time the worker is stopped
+	// WorkerExit says how the latest worker's session ended (exit code,
+	// time used, the harness's last words when it stopped early).
+	WorkerExit string
+	// resume: continue this role's stopped session (see invokeValidated).
+	resume bool
 	// Assessments (planner): the briefing of results to weigh, the full
 	// log, where to commission more and how many one-off rounds remain.
 	Assessments, AssessmentsLog, OutAssessments   string
@@ -592,6 +597,7 @@ func (r *Run) baseData() promptData {
 		MaxConcerns:     maxConcerns,
 		RiskThreshold:   r.EscalateAt(),
 		Hygiene:         r.S.Hygiene,
+		WorkerExit:      r.S.WorkerExit,
 	}
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
@@ -749,7 +755,11 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	if v := cfg.ValidateToolFor(role); v != nil {
 		d.ValidateTool = v.Name
 	}
-	tmpl, err := prompts.Load(r.Cfg.PromptsDir, role)
+	name := role
+	if d.resume {
+		name = "resume"
+	}
+	tmpl, err := prompts.Load(r.Cfg.PromptsDir, name)
 	if err != nil {
 		return nil, err
 	}
@@ -774,6 +784,7 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 		MaxTimeSeconds: int(rc.MaxTime.Seconds()),
 		Milestone:      r.S.Milestone, Attempt: r.S.Attempt,
 		SessionDir: r.P.Session(r.S.Milestone, r.S.Attempt, role),
+		Resume:     d.resume,
 	}
 	if cfg.ValidateToolFor(role) != nil {
 		if td.ValidateToolFile, td.RatchetBin, err = r.writeValidateTool(); err != nil {
@@ -787,7 +798,10 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	if sandbox.Enabled(r.Cfg.Sandbox) {
 		wrap = sandbox.Wrapper(r.Cfg.Sandbox, r.sandboxSpec(role, d.OutDir, td.SessionDir))
 	}
-	log := filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
+	log := r.logPath(role)
+	if d.resume {
+		model += ", resuming its stopped session"
+	}
 	r.logf("running %s (m%03d a%d, budget %s%s)", role, r.S.Milestone, r.S.Attempt, rc.MaxTime.Duration, model)
 	var watch *harness.Watchdog
 	if after := r.Cfg.Limits.StallAfter.Duration; after > 0 {
@@ -803,7 +817,72 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	if res.ExitCode != 0 || res.TimedOut {
 		r.logf("%s exited %d (timed out: %v); see %s", role, res.ExitCode, res.TimedOut, log)
 	}
+	if failedToStart(res, td.SessionDir) {
+		return nil, fmt.Errorf("the %s's harness failed to start: it exited with code %d after %s without writing a session transcript. "+
+			"This is a fault in the harness or its environment, not in the task, so it was not retried. Fix it (`ratchet sandbox -- <harness command>` reproduces the sandbox), then `ratchet resume`. Its last output (%s):\n%s",
+			role, res.ExitCode, res.Duration.Round(time.Millisecond), log, logTail(log, 12))
+	}
 	return res, nil
+}
+
+// retryPrompt is where a role's retry prompt is written, beside the first.
+func retryPrompt(p string) string { return strings.TrimSuffix(p, ".md") + "-retry.md" }
+
+// logPath is the harness log of role's invocations at the current
+// milestone and attempt.
+func (r *Run) logPath(role string) string {
+	return filepath.Join(r.P.Logs(), fmt.Sprintf("m%03d-a%d-%s.log", r.S.Milestone, r.S.Attempt, role))
+}
+
+// startupWindow is how soon a failing harness must exit, having written no
+// transcript, to count as having failed to start rather than at its task.
+const startupWindow = 30 * time.Second
+
+// failedToStart reports a harness that exited non-zero within moments and
+// wrote nothing to its session directory: it never got to the task (a crash
+// on startup, a bad flag, a missing binary). Retrying the same command
+// would fail the same way, and calling it "invalid output" misleads.
+func failedToStart(res *harness.Result, sessionDir string) bool {
+	return res.ExitCode != 0 && !res.TimedOut && !res.Stalled && res.Duration < startupWindow && !writtenSince(sessionDir, res.Start)
+}
+
+// writtenSince reports whether any file under dir changed at or after t.
+func writtenSince(dir string, t time.Time) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(_ string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return nil
+		}
+		if fi, err := e.Info(); err == nil && !fi.ModTime().Before(t.Add(-time.Second)) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// logTail returns the last n output lines of the latest invocation in a
+// harness log (ratchet's own "### " lines excluded), each line capped.
+func logTail(path string, n int) string {
+	text := readFile(path)
+	if i := strings.LastIndex(text, "\n### argv: "); i >= 0 {
+		text = text[i+1:]
+	}
+	var ls []string
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "### ") || strings.TrimSpace(l) == "" {
+			continue
+		}
+		ls = append(ls, truncate(l, 300))
+	}
+	if len(ls) > n {
+		ls = ls[len(ls)-n:]
+	}
+	if len(ls) == 0 {
+		return "(no output)"
+	}
+	return strings.Join(ls, "\n")
 }
 
 // writeValidateTool (re)writes the harness's validate tool into the run
@@ -829,16 +908,20 @@ func (r *Run) writeValidateTool() (file, bin string, err error) {
 // collect from.
 func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d promptData, seed map[string]string, validate func(out string) error) (string, error) {
 	var verr error
+	resume := false
 	for try := 0; try < 2; try++ {
+		path := promptPath
 		if try > 0 {
 			d.Feedback = verr.Error()
-			r.logf("%s output invalid, retrying: %v", role, verr)
+			// Keep the first prompt for diagnosis; the retry gets its own.
+			path = retryPrompt(promptPath)
 		}
 		out, err := r.prepareOutKeep(role, &d, seed, try > 0)
 		if err != nil {
 			return "", err
 		}
-		res, err := r.invoke(ctx, role, promptPath, d)
+		d.resume = resume
+		res, err := r.invoke(ctx, role, path, d)
 		if err != nil {
 			return "", err
 		}
@@ -852,11 +935,26 @@ func (r *Run) invokeValidated(ctx context.Context, role, promptPath string, d pr
 		if verr = validate(out); verr == nil {
 			return out, nil
 		}
+		how := ""
 		if res.OutOfTime || res.TimedOut || res.Stalled {
+			how = fmt.Sprintf(" after it was stopped (ran %s, out of time %v, stalled %v)", res.Duration.Round(time.Second), res.OutOfTime, res.Stalled)
 			verr = fmt.Errorf("you were STOPPED for running out of time (or for making no progress) before your files were complete. "+
 				"Whatever you wrote is still in %s. Complete and fix those files FIRST, within your first few minutes, "+
 				"before any further reading or investigation. Problems found: %w", out, verr)
 		}
+		next := "retrying"
+		// A role that ran out of time has done its research; continuing its
+		// session keeps it, where a fresh agent would start over (and often
+		// run out of time again). A stalled one starts afresh.
+		resume = res.OutOfTime && !res.Stalled && len(r.Cfg.Harness.ResumeArgs) > 0 &&
+			writtenSince(r.P.Session(r.S.Milestone, r.S.Attempt, role), res.Start)
+		if resume {
+			next = "resuming its session"
+		}
+		if try == 1 {
+			next = "giving up"
+		}
+		r.ledger("invalid", fmt.Sprintf("%s output rejected by ratchet%s; %s: %v", role, how, next, verr))
 	}
 	return "", fmt.Errorf("%s produced invalid output twice: %w", role, verr)
 }
@@ -940,12 +1038,59 @@ func (r *Run) history(n int) []string {
 		default:
 			continue
 		}
-		out = append(out, fmt.Sprintf("m%03d a%d %s %q: %s", e.Milestone, e.Attempt, e.Event, e.Title, truncate(firstLine(e.Detail), 200)))
+		cost := ""
+		if e.Event == "accepted" {
+			cost = r.milestoneCost(es, e.Milestone, e.Attempt)
+		}
+		out = append(out, fmt.Sprintf("m%03d a%d %s %q%s: %s", e.Milestone, e.Attempt, e.Event, e.Title, cost, truncate(firstLine(e.Detail), 200)))
 	}
 	if len(out) > n {
 		out = out[len(out)-n:]
 	}
 	return out
+}
+
+// milestoneCost summarises what an accepted milestone took, so planners can
+// size the next one: worker attempts and time (against the budget) and the
+// size of the accepted change.
+func (r *Run) milestoneCost(es []LedgerEntry, n, accepted int) string {
+	var total time.Duration
+	attempts := 0
+	for _, e := range es {
+		if e.Event != "worked" || e.Milestone != n {
+			continue
+		}
+		attempts++
+		for _, f := range strings.Fields(e.Detail) {
+			if v, ok := strings.CutPrefix(f, "duration="); ok {
+				if d, err := time.ParseDuration(v); err == nil {
+					total += d
+				}
+			}
+		}
+	}
+	if attempts == 0 {
+		return ""
+	}
+	s := fmt.Sprintf(" [cost: %d worker attempt(s), %s of worker time (budget %s each)", attempts, total.Round(time.Minute), r.Cfg.Roles[config.RoleWorker].MaxTime.Duration)
+	if add, del := diffSize(readFile(r.P.Diff(n, accepted))); add+del > 0 {
+		s += fmt.Sprintf(", change +%d/-%d lines", add, del)
+	}
+	return s + "]"
+}
+
+// diffSize counts added and removed lines in a unified diff.
+func diffSize(diff string) (add, del int) {
+	for _, l := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "+++ ") || strings.HasPrefix(l, "--- "):
+		case strings.HasPrefix(l, "+"):
+			add++
+		case strings.HasPrefix(l, "-"):
+			del++
+		}
+	}
+	return add, del
 }
 
 func (r *Run) stepPlan(ctx context.Context) error {
@@ -960,6 +1105,7 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	r.S.WorkerOutOfTime = false
 	r.S.StuckRetries, r.S.WorkerNotice = 0, ""
 	r.S.WorkerTrace, r.S.WorkerTraceVerdict = "", ""
+	r.S.WorkerExit = ""
 	_ = os.Remove(r.P.Done())
 	_ = os.Remove(r.P.Spec(r.S.Milestone))
 	// Observations the planner commissioned run first, so it plans on
@@ -1076,6 +1222,13 @@ func (r *Run) verifyDone(ctx context.Context) error {
 	if !pass {
 		r.S.Notice = fmt.Sprintf("You claimed the goal is done, but these goal checks failed: %s. Full output: %s", failedSummary(rs), r.P.GoalChecks())
 		r.ledger("done-refuted", r.S.Notice)
+		if env := envFailures(rs); len(env) > 0 {
+			// The goal's checks are locked and no milestone can change the
+			// environment, so planning on would only spend time on it.
+			return r.escalate(fmt.Sprintf("goal checks failed because the environment refused writes outside the working directory, which no milestone can fix: %s. "+
+				"Make what they need writable or available (e.g. sandbox.writable in the ratchet config), then `ratchet resume --note \"...\"`. Full output: %s",
+				strings.Join(env, "; "), r.P.GoalChecks()))
+		}
 		return r.save()
 	}
 	if held, err := r.holdCompletion(); held || err != nil {
@@ -1146,6 +1299,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 	}
 	r.S.Phase = PhaseCheck
 	r.S.WorkerOutOfTime = res.OutOfTime
+	r.S.WorkerExit = r.workerExit(res)
 	detail := fmt.Sprintf("exit=%d out_of_time=%v killed=%v duration=%s", res.ExitCode, res.OutOfTime, res.TimedOut, res.Duration.Round(time.Second))
 	if r.S.WorkerTraceVerdict != "" {
 		detail += " trace=" + r.S.WorkerTraceVerdict
@@ -1155,6 +1309,23 @@ func (r *Run) stepWork(ctx context.Context) error {
 	}
 	r.ledger("worked", detail)
 	return r.save()
+}
+
+// workerExit describes how a worker's session ended, for the reviewer and a
+// continuing worker, who otherwise tend to assume it ran out of time.
+func (r *Run) workerExit(res *harness.Result) string {
+	budget := r.Cfg.Roles[config.RoleWorker].MaxTime.Duration
+	used := res.Duration.Round(time.Second)
+	switch {
+	case res.Stalled:
+		return fmt.Sprintf("ratchet stopped it after %s of its %s budget: nothing it wrote changed for %s.", used, budget, r.Cfg.Limits.StallAfter.Duration)
+	case res.OutOfTime:
+		return fmt.Sprintf("it used its whole %s budget (ran %s) and was stopped.", budget, used)
+	case res.ExitCode != 0:
+		return fmt.Sprintf("it exited with code %d after %s of its %s budget, so it was NOT out of time: it ended for another reason, e.g. its harness gave up or crashed. The harness's last output:\n```\n%s\n```", res.ExitCode, used, budget, logTail(r.logPath(config.RoleWorker), 8))
+	default:
+		return fmt.Sprintf("it finished by itself (exit 0) after %s of its %s budget.", used, budget)
+	}
 }
 
 func (r *Run) stepCheck(ctx context.Context) error {

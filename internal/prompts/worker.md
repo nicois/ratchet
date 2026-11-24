@@ -25,7 +25,8 @@ Background, if you need it:
 {{.AssetsList}}
 {{if .PrevHandoffFile}}
 ## You are continuing earlier work
-The previous worker ran out of time. Their notes: {{.PrevHandoffFile}}
+The previous worker did not finish{{if .WorkerExit}}: {{.WorkerExit}}{{else}}.{{end}}
+Their notes: {{.PrevHandoffFile}}
 Reviewer's notes on what remains: {{.PrevReviewFile}}
 Their changes are already in the working directory. Finish the remainder only.
 {{end}}

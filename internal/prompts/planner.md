@@ -93,7 +93,7 @@ A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 ```
 
 Rules for a good milestone:
-- Small: about {{.WorkerMinutes}} minutes of work for one engineer, INCLUDING the time any tool takes to run. If a step runs a slow tool, that step is an asset milestone of its own. If in doubt, make it smaller.
+- Small: about {{.WorkerMinutes}} minutes of work for one engineer, INCLUDING the time any tool takes to run. If a step runs a slow tool, that step is an asset milestone of its own. If in doubt, make it smaller. Recent history shows what each accepted milestone cost (`[cost: ...]`): if recent ones needed more than one attempt, came near the worker budget or made very large changes, plan smaller.
 - One deliverable: at most {{.MaxDeliverables}} items under `## Deliverable` (ratchet rejects more). No "and also".
 - Never state as fact something that is not yet established. A spec or check may assert a specific value (an offset, an encoding, an address, a count) only if STATE, notes, an accepted artifact or a vetted assessment result (cite it as A<n>) establishes it - and the spec must say which. When the value is what this milestone is meant to discover, check structure, reproducibility and consistency instead (the file exists and parses; the probe's output matches an independent recomputation), not a guessed value.
 - Checks are real commands (tests, builds, grep for a function, a script). Never `true` or `echo`. They must FAIL before the work and PASS after it: ratchet runs them before the worker starts and sends the spec back if any already passes. If a check is deliberately passing beforehand (a regression guard that must stay green, say), end its line with `# green: <why red is not feasible>`.

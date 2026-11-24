@@ -96,7 +96,7 @@ func TestMalformedConcernsSentBack(t *testing.T) {
 	if r.S.Phase != PhaseComplete {
 		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
 	}
-	if !strings.Contains(readFile(r.P.Prompt(1, 1, "reviewer")), "CONCERNS.md item") {
+	if !strings.Contains(readFile(retryPrompt(r.P.Prompt(1, 1, "reviewer"))), "CONCERNS.md item") {
 		t.Fatal("reviewer not told its concerns were malformed")
 	}
 	if cs, _ := r.Concerns(); len(cs) != 1 || cs[0].Text != "fixed format. Evidence: none needed" {

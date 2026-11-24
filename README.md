@@ -447,8 +447,18 @@ each one.
   cannot show that the work was done, so the spec goes back to the planner,
   unless that line ends with `# green: <why red is not feasible>` (for
   example, a regression guard that must stay passing). The results are kept in
-  `milestones/NNN/checks-before.md` for the reviewer. `red_green: false` turns
-  this off.
+  `milestones/NNN/checks-before.md` for the reviewer. The reverse is caught
+  too: a check marked `# green:` that FAILS before the work means the
+  planner's premise about the tree or the environment is wrong, so the spec
+  goes back with the failure, before a worker builds on it. `red_green: false`
+  turns this off.
+- **Environment failures are named as such**: when a failed check's output
+  says a write outside the working directory was refused ("read-only file
+  system", "permission denied"), `checks.md` says so, with the paths. Under
+  the sandbox no change to the work can fix that. Milestone checks just carry
+  the diagnosis to the reviewer and planner; goal checks that fail this way
+  stop the run for a human (they are locked, and no milestone can change the
+  environment), naming what to make writable (`sandbox.writable`).
 - **Checks that cannot pass are caught early**: a `grep` without `-E` given ERE
   syntax (`{4}`, `|`, `[0-9]+`) treats it as literal text and can never match.
   Such checks are refused, in specs and in goals.
@@ -465,6 +475,23 @@ each one.
 - **Output formats are validated**; an invalid output is retried once with the
   exact validation error, then the run escalates. The retry keeps the first
   try's files to repair, and if the first try ran out of time it is told so.
+  Each rejection is an `invalid` ledger event with the reason, and the retry's
+  prompt is kept beside the first (`*-retry.md`).
+- **A role that runs out of time is resumed, not restarted**: its retry
+  continues the stopped session (`harness.resume_args`, default `--continue`,
+  in the same session directory) with a short prompt to write its files from
+  what it already knows, instead of a fresh agent repeating all the reading
+  and often running out of time again. A stalled agent starts afresh.
+- **A harness that fails to start is reported as that**: one that exits
+  non-zero within 30 s without writing a session transcript (a crash on
+  startup, a bad flag) stops the run at once with its last output. It is not
+  retried and not reported as the role's invalid output.
+- **Reviewers know how the worker ended**: exit code, time used against the
+  budget and, when it stopped early without running out of time, the
+  harness's last output. A continuing worker is told the same.
+- **Planners see what milestones cost**: each accepted milestone in their
+  history shows its worker attempts, worker time against the budget and the
+  size of the change, so they can size the next one.
 - **Agents can check their own output before they stop**: the assessor,
   planner, reviewer, direction reviewer and curator get a `ratchet_validate`
   tool that runs exactly the validation ratchet applies when they exit (`ratchet
@@ -558,6 +585,9 @@ harness:
   # "{{.ExtraArgs}}" ({{.ValidateToolFile}} is the omp extension ratchet writes
   # into the run dir). {name: ""} turns it off, e.g. for a harness without -e.
   validate_tool: {name: ratchet_validate, args: [-e, "{{.ValidateToolFile}}"]}
+  # Spliced in at "{{.ExtraArgs}}" when a role that ran out of time is retried,
+  # so the harness continues its session in {{.SessionDir}}. [] = always start afresh.
+  resume_args: [--continue]
   # interactive_command: [...]  # for `ratchet consult`/`refine`; default: command minus -p and --max-time
   # fallback: {extra_args: [--model, other]}  # model a declined task is re-submitted to
 

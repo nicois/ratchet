@@ -11,7 +11,12 @@ od=$RATCHET_OUT_DIR
 run=$RATCHET_RUN_DIR
 wd=$RATCHET_WORKDIR
 test -f "$RATCHET_PROMPT_FILE"
-if [ -n "${RATCHET_SESSION_DIR:-}" ]; then echo "$RATCHET_ROLE" > "$RATCHET_SESSION_DIR/fake-session.txt"; fi
+# startfail: the harness dies on startup, before writing any transcript.
+if [ "$mode" = startfail ]; then echo "error: Failed to load native addon for linux-x64" >&2; exit 1; fi
+if [ -n "${RATCHET_SESSION_DIR:-}" ]; then
+  echo "$RATCHET_ROLE" > "$RATCHET_SESSION_DIR/fake-session.txt"
+  printf '%s\n' "$*" >> "$RATCHET_SESSION_DIR/fake-args"
+fi
 echo "fake $RATCHET_ROLE m$RATCHET_MILESTONE a$RATCHET_ATTEMPT mode=$mode"
 
 # stddecline<role>: that role's standard model always declines, its fallback
@@ -32,6 +37,8 @@ fi
 case $RATCHET_ROLE in
 assessor)
   echo "- hello.txt — the deliverable" > "$out"
+  # envgoal: a goal check fails because a write outside the work tree is refused.
+  if [ "$mode" = envgoal ]; then extra='echo "mkdir /nonexistent/cache/x: read-only file system" >&2; exit 1'; else extra=''; fi
   cat > "$od/GOAL.md" <<'G'
 # Say hello
 
@@ -46,6 +53,9 @@ Create hello.txt containing hi.
 
 ```checks
 grep -qx hi hello.txt
+G
+  if [ -n "$extra" ]; then echo "$extra" >> "$od/GOAL.md"; fi
+  cat >> "$od/GOAL.md" <<'G'
 ```
 
 ## Open questions
@@ -53,6 +63,9 @@ grep -qx hi hello.txt
 G
   ;;
 planner)
+  # slowplanner: m1's planner runs out of time before writing anything; it
+  # finishes once ratchet resumes it.
+  if [ "$mode" = slowplanner ] && [ "$RATCHET_MILESTONE" = 1 ] && ! grep -q 'Ratchet stopped you before' "$RATCHET_PROMPT_FILE"; then sleep 2.2; exit 0; fi
   # goalconcern: the first planner questions the goal; goaldone: the planner
   # declares done while questioning it. Neither repeats once a human ruled.
   if ! grep -q 'A human ruled on goal-level' "$RATCHET_PROMPT_FILE"; then
@@ -191,6 +204,13 @@ S
     printf '# Create hello.txt\n\n## Objective\nhi\n\n## Deliverable\nhello.txt\n\n## Out of scope\n- x\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n%s\n```\n' "$guard" > "$out"
     exit 0
   fi
+  if [ "$mode" = falsegreen ]; then
+    # The first spec claims a guard passes today when it does not.
+    guard="test -s NOPE  # green: the base file exists"
+    if grep -q 'FAIL on the tree as it stands' "$RATCHET_PROMPT_FILE"; then guard="test -s README  # green: the base file must survive"; fi
+    printf '# Create hello.txt\n\n## Objective\nhi\n\n## Deliverable\nhello.txt\n\n## Out of scope\n- x\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n%s\n```\n' "$guard" > "$out"
+    exit 0
+  fi
   if [ "$mode" = untouched ]; then
     printf '# Create hello.txt\n\n## Objective\nhi\n\n## Deliverable\n- `hello.txt`, with a line in `NOTES.md`\n\n## Out of scope\n- x\n\n## Allowed paths\n- hello.txt\n- NOTES.md\n\n## Checks\n```checks\ngrep -qx hi hello.txt\n```\n' > "$out"
     exit 0
@@ -267,6 +287,8 @@ R
     rm -f "$wd/partial.txt"; fi
   if [ "$mode" != lazy ]; then echo hi > "$wd/hello.txt"; fi
   printf '## Done\n- wrote hello.txt\n## Remaining\nnothing\n' > "$out"
+  # workercrash: the harness gives up part-way, well inside its budget.
+  if [ "$mode" = workercrash ]; then echo "Soft tool requirement 'bash' was not satisfied after 3 forced turns; aborting"; exit 1; fi
   ;;
 reviewer)
   case $mode in
