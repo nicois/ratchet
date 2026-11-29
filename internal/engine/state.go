@@ -143,6 +143,9 @@ func (p Paths) CurationDir(n int) string {
 }
 func (p Paths) Consult() string { return filepath.Join(p.Dir, "consult") }
 func (p Paths) Refine() string  { return filepath.Join(p.Dir, "refine") }
+
+// Amendments keeps each locked goal a human replaced (see Run.amendGoal).
+func (p Paths) Amendments() string { return filepath.Join(p.Dir, "amendments") }
 func (p Paths) DirectionPrompt(n int) string {
 	return filepath.Join(p.Dir, "direction", fmt.Sprintf("prompt-%03d.md", n))
 }

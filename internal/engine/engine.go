@@ -295,6 +295,10 @@ func (r *Run) Resume(phase Phase, note string) error {
 	if r.S.Phase != PhaseEscalated && phase == "" {
 		return fmt.Errorf("run is in phase %s; nothing to resume", r.S.Phase)
 	}
+	// First, so a refused amendment leaves the run untouched.
+	if err := r.amendGoal(); err != nil {
+		return err
+	}
 	target := phase
 	if target == "" {
 		target = r.DefaultResumePhase()
@@ -326,6 +330,87 @@ func (r *Run) Resume(phase Phase, note string) error {
 	}
 	r.ledger("resumed", fmt.Sprintf("phase=%s note=%s", target, note))
 	return r.save()
+}
+
+// amendGoal adopts a GOAL.md the human edited while the run was stopped.
+// The guards restore the locked copy whenever GOAL.md differs from it, so
+// without this an edit made before `resume` would be silently undone by the
+// next role. The amended goal must validate like a fresh one; the locked copy
+// it replaces is kept under amendments/, and the next planner is told what
+// changed.
+func (r *Run) amendGoal() error {
+	if r.S.GoalHash == "" {
+		return nil
+	}
+	h := fileHash(r.P.Goal())
+	if h == r.S.GoalHash {
+		return nil
+	}
+	text := readFile(r.P.Goal())
+	if err := validateGoal(text); err != nil {
+		return fmt.Errorf("%s was edited since it was locked, but the edit is not a valid goal (fix it, or restore it with `cp %s %s`): %w",
+			r.P.Goal(), r.P.GoalLocked(), r.P.Goal(), err)
+	}
+	if err := os.MkdirAll(r.P.Amendments(), 0o755); err != nil {
+		return err
+	}
+	before := filepath.Join(r.P.Amendments(), time.Now().Format("20060102-150405")+"-GOAL.before.md")
+	old := readFile(r.P.GoalLocked())
+	if err := os.WriteFile(before, []byte(old), 0o644); err != nil {
+		return err
+	}
+	if err := copyFile(r.P.Goal(), r.P.GoalLocked()); err != nil {
+		return err
+	}
+	r.S.GoalHash = h
+	removed, added := lineChanges(old, text)
+	r.ledger("goal-amended", fmt.Sprintf("the human edited the locked GOAL.md (%d line(s) removed, %d added); previous version: %s", len(removed), len(added), before))
+	r.S.Notice = strings.TrimSpace(r.S.Notice + "\nA human AMENDED the locked GOAL.md while the run was stopped. The amended goal is the one to meet; goal-check results and escalations from before it (goal-checks.md, earlier notes) may be stale. Previous version: " + before + "." + describeLineChanges(removed, added))
+	return nil
+}
+
+// lineChanges lists the lines only in old and only in new, in order.
+func lineChanges(old, new string) (removed, added []string) {
+	count := func(s string) map[string]int {
+		m := map[string]int{}
+		for _, l := range strings.Split(s, "\n") {
+			m[l]++
+		}
+		return m
+	}
+	inOld, inNew := count(old), count(new)
+	for _, l := range strings.Split(old, "\n") {
+		if inNew[l] > 0 {
+			inNew[l]--
+		} else if strings.TrimSpace(l) != "" {
+			removed = append(removed, l)
+		}
+	}
+	for _, l := range strings.Split(new, "\n") {
+		if inOld[l] > 0 {
+			inOld[l]--
+		} else if strings.TrimSpace(l) != "" {
+			added = append(added, l)
+		}
+	}
+	return removed, added
+}
+
+func describeLineChanges(removed, added []string) string {
+	var b strings.Builder
+	for _, c := range []struct {
+		what  string
+		lines []string
+	}{{"Removed", removed}, {"Added", added}} {
+		for i, l := range c.lines {
+			if i == 6 {
+				fmt.Fprintf(&b, "\n  (%d more)", len(c.lines)-i)
+				break
+			}
+			fmt.Fprintf(&b, "\n%s: %s", c.what, truncate(l, 300))
+		}
+	}
+	return b.String()
 }
 
 // DefaultResumePhase is where a plain `ratchet resume` continues.
@@ -486,6 +571,7 @@ func (r *Run) rollbackInflight() {
 	}
 	if r.S.GoalHash != "" && fileHash(r.P.Goal()) != r.S.GoalHash {
 		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
+		r.ledger("violation", "GOAL.md differed from the locked goal after an interrupted "+string(r.S.Phase)+"; restored the locked copy"+goalEditHint)
 	}
 	if r.S.Git {
 		r.repairGitMarker("interrupted " + string(r.S.Phase))
@@ -990,13 +1076,17 @@ func (r *Run) repairGitMarker(who string) {
 	r.ledger("violation", who+" modified the worktree's .git marker; restored")
 }
 
+// goalEditHint tells whoever reads a goal violation how a human amends the
+// locked goal.
+const goalEditHint = " (a human amends it by editing GOAL.md while the run is stopped, then `ratchet resume`)"
+
 // guardReadOnly undoes edits by roles that must not touch the work tree or
 // the locked goal. In git mode the work tree is restored to HEAD.
 func (r *Run) guardReadOnly(role string) {
 	r.repairGitMarker(role)
 	if r.S.GoalHash != "" && fileHash(r.P.Goal()) != r.S.GoalHash {
 		_ = copyFile(r.P.GoalLocked(), r.P.Goal())
-		r.ledger("violation", role+" modified GOAL.md; restored")
+		r.ledger("violation", "GOAL.md differed from the locked goal after the "+role+" ran (an edit by the role, or by hand during its turn); restored the locked copy"+goalEditHint)
 	}
 	if (role == config.RoleWorker && !r.isAssetMilestone()) || !r.S.Git {
 		return

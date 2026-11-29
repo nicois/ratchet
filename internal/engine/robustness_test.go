@@ -163,3 +163,59 @@ touch: cannot touch '/home/u/.npm/_cacache': Permission denied`
 		t.Fatalf("ordinary failure flagged: %q", ps)
 	}
 }
+
+// A human who edits the locked GOAL.md while the run is stopped amends it on
+// resume: the guards would otherwise restore the locked copy at the next
+// role, silently undoing the fix.
+func TestResumeAdoptsHumanGoalAmendment(t *testing.T) {
+	r := newRun(t, "envgoal", true)
+	ctx := context.Background()
+	_ = r.Loop(ctx, ctx, 5, time.Time{})
+	if r.S.Phase != PhaseEscalated {
+		t.Fatalf("phase=%s", r.S.Phase)
+	}
+	before := readFile(r.P.Goal())
+	broken := `echo "mkdir /nonexistent/cache/x: read-only file system" >&2; exit 1`
+	fixed := strings.Replace(before, broken+"\n", "", 1)
+	if fixed == before {
+		t.Fatal("test goal lacks the failing check")
+	}
+	must(t, os.WriteFile(r.P.Goal(), []byte(fixed), 0o644))
+	must(t, r.Resume("", "dropped the environment-bound check"))
+	if readFile(r.P.GoalLocked()) != fixed || r.S.GoalHash != fileHash(r.P.Goal()) {
+		t.Fatal("the amendment was not locked in")
+	}
+	if !ledgerHas(t, r, "goal-amended", "1 line(s) removed, 0 added") {
+		t.Fatal("no goal-amended event")
+	}
+	if !strings.Contains(r.S.Notice, "AMENDED the locked GOAL.md") || !strings.Contains(r.S.Notice, "Removed: "+broken) {
+		t.Fatalf("planner not told: %s", r.S.Notice)
+	}
+	ms, _ := filepath.Glob(filepath.Join(r.P.Amendments(), "*-GOAL.before.md"))
+	if len(ms) != 1 || readFile(ms[0]) != before {
+		t.Fatalf("previous goal not kept: %v", ms)
+	}
+	must(t, r.Loop(ctx, ctx, 5, time.Time{}))
+	if r.S.Phase != PhaseComplete {
+		t.Fatalf("phase=%s reason=%s", r.S.Phase, r.S.EscalationReason)
+	}
+	if ledgerHas(t, r, "violation", "GOAL.md") {
+		t.Fatal("the amended goal was reverted")
+	}
+}
+
+// An edit that breaks the goal is refused, and the run stays stopped.
+func TestResumeRefusesInvalidGoalAmendment(t *testing.T) {
+	r := newRun(t, "envgoal", true)
+	ctx := context.Background()
+	_ = r.Loop(ctx, ctx, 5, time.Time{})
+	locked := readFile(r.P.GoalLocked())
+	must(t, os.WriteFile(r.P.Goal(), []byte("# just a title\n"), 0o644))
+	err := r.Resume("", "")
+	if err == nil || !strings.Contains(err.Error(), "not a valid goal") {
+		t.Fatalf("want refusal, got %v", err)
+	}
+	if r.S.Phase != PhaseEscalated || readFile(r.P.GoalLocked()) != locked {
+		t.Fatalf("state changed: phase=%s", r.S.Phase)
+	}
+}

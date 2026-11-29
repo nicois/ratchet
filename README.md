@@ -80,7 +80,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 
 | File | Owner | Purpose |
 |---|---|---|
-| `GOAL.md` | human (locked after confirm) | goal, constraints, definition of done + ```checks |
+| `GOAL.md` | human (locked after confirm; amend while stopped, then resume) | goal, constraints, definition of done + ```checks |
 | `RESOURCES.md` | assessor; the curator keeps it current | pointer index of relevant files/commands |
 | `STATE.md` | planner (rewritten, line-capped) | established facts only |
 | `ROADMAP.md` | planner (rewritten, ≤ 8 steps) | advisory guess at the next steps; must say why it was revised or kept; planners only |
@@ -94,6 +94,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `curation/NNN/` | ratchet | each curation pass: the curator's report and the files as they were before it |
 | `consult/` | ratchet | the briefings `ratchet consult` gave |
 | `refine/` | ratchet | each `ratchet refine` session's briefing, its draft goal and the GOAL.md it replaced (`GOAL.before.md`) |
+| `amendments/` | ratchet | each locked goal a human replaced by editing GOAL.md before `ratchet resume` (`<stamp>-GOAL.before.md`) |
 | `declined/` | ratchet | each `DECLINED.md` an agent wrote |
 | `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for humans diagnosing what it did. Under bwrap, agents cannot read other agents' transcripts: they get only the handoff documents |
 
@@ -228,6 +229,16 @@ after a reviewer's blocking concern on a rejected attempt: retrying that spec
 would repeat the problem, so it re-plans (`--phase work` overrides). When a
 resume re-plans, the planner is told which milestone was superseded and why.
 `ratchet status` shows which phase a plain resume would continue in.
+
+**Amending the locked goal.** To fix the goal once it is confirmed (a typo in
+a check, a check the environment cannot run), edit `GOAL.md` while the run is
+stopped, then `ratchet resume`. Resume validates the edited goal as it does a
+fresh one, makes it the locked goal, keeps the version it replaces under
+`amendments/`, logs a `goal-amended` event and tells the next planner which
+lines changed. An edit that does not validate is refused and the run stays
+stopped. Edit only while stopped: whenever GOAL.md differs from the locked goal
+after a role's turn, ratchet restores the locked copy, so an edit made while
+the run is going is undone.
 
 ## Direction reviews: stepping back with fresh eyes
 
@@ -469,7 +480,8 @@ each one.
   anything reaches the run state, so agents cannot corrupt `state.json`, the
   ledger or `STATE.md`.
 - **Read-only roles stay read-only**: edits by the planner/reviewer to the work
-  tree are discarded; edits to the locked `GOAL.md` by any role are reverted;
+  tree are discarded; edits to the locked `GOAL.md` by any role are reverted (a human amends it
+  while the run is stopped, see `ratchet resume`);
   a tampered worktree `.git` marker is restored. With the sandbox enabled these
   writes are refused by the kernel instead.
 - **Output formats are validated**; an invalid output is retried once with the
