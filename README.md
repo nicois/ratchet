@@ -40,6 +40,9 @@ will be stopped, its log), the last 12 ledger events, the advisory roadmap,
 assets and accepted notches. `--json` gives the same for agents. `log` is the
 whole event history (`ledger.jsonl`): every plan, attempt, check result,
 verdict, block and escalation, filterable; `--json` emits one object per line.
+`run`, `status` and `log` show each event as a short headline (counts, times,
+what happens next, and the start of the reason for a rejection or escalation);
+`log --full` and `--json` add the whole detail.
 
 Add `sandbox: {mode: bwrap}` to your config to confine agents (see below).
 

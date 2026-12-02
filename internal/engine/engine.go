@@ -208,12 +208,17 @@ func (r *Run) logf(format string, args ...any) {
 	}
 }
 
-func (r *Run) ledger(event, detail string) {
-	_ = appendLedger(r.P, LedgerEntry{
+func (r *Run) ledger(event, detail string) { r.ledgerHeadline(event, "", detail) }
+
+// ledgerHeadline records an event with a headline for operators; without
+// one, the start of the detail stands in (see LedgerEntry.Summary).
+func (r *Run) ledgerHeadline(event, headline, detail string) {
+	e := LedgerEntry{
 		Event: event, Milestone: r.S.Milestone, Attempt: r.S.Attempt,
-		Title: r.S.MilestoneTitle, Commit: r.S.Notch, Detail: detail,
-	})
-	r.logf("%s m%03d a%d: %s", event, r.S.Milestone, r.S.Attempt, firstLine(detail))
+		Title: r.S.MilestoneTitle, Commit: r.S.Notch, Headline: headline, Detail: detail,
+	}
+	_ = appendLedger(r.P, e)
+	r.logf("%s", e.liveLine())
 }
 
 // escalate parks the run until a human intervenes.
@@ -221,7 +226,7 @@ func (r *Run) escalate(reason string) error {
 	r.S.ResumePhase = r.S.Phase
 	r.S.Phase = PhaseEscalated
 	r.S.EscalationReason = reason
-	r.ledger("escalated", reason)
+	r.ledgerHeadline("escalated", "needs a human: "+brief(reason), reason)
 	r.roundUp(nil)
 	return r.save()
 }
@@ -1109,7 +1114,7 @@ func (r *Run) stepAssess(ctx context.Context) error {
 		return err
 	}
 	r.S.Phase = PhaseAwaitConfirm
-	r.ledger("assessed", "")
+	r.ledgerHeadline("assessed", "goal drafted", "")
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -1296,13 +1301,14 @@ func (r *Run) stepPlan(ctx context.Context) error {
 	if parsed.Kind == spec.KindAsset {
 		kind += ":" + parsed.Asset
 	}
-	r.ledger("planned", "["+kind+"] "+strings.Join(parsed.Checks, " && "))
+	r.ledgerHeadline("planned", fmt.Sprintf("%s (%s, %s)", quoteTitle(parsed.Title), kind, count(len(parsed.Checks), "check")), "["+kind+"] "+strings.Join(parsed.Checks, " && "))
 	return r.save()
 }
 
 // verifyDone runs the goal's own checks when the planner claims completion.
 func (r *Run) verifyDone(ctx context.Context) error {
 	cmds := spec.ChecksBlock(readFile(r.P.Goal()))
+	r.announceChecks("goal check", len(cmds))
 	rs, pass := RunChecks(ctx, r.S.Workdir, cmds, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper(), r.checkEnv()...)
 	r.echoChecks("goal check", rs)
 	_ = os.WriteFile(r.P.GoalChecks(), []byte(FormatChecks("Goal checks", rs, pass)), 0o644)
@@ -1311,7 +1317,7 @@ func (r *Run) verifyDone(ctx context.Context) error {
 	}
 	if !pass {
 		r.S.Notice = fmt.Sprintf("You claimed the goal is done, but these goal checks failed: %s. Full output: %s", failedSummary(rs), r.P.GoalChecks())
-		r.ledger("done-refuted", r.S.Notice)
+		r.ledgerHeadline("done-refuted", "planner claimed done; goal checks: "+checksSummary(rs), r.S.Notice)
 		if env := envFailures(rs); len(env) > 0 {
 			// The goal's checks are locked and no milestone can change the
 			// environment, so planning on would only spend time on it.
@@ -1325,7 +1331,7 @@ func (r *Run) verifyDone(ctx context.Context) error {
 		return err
 	}
 	r.S.Phase = PhaseComplete
-	r.ledger("complete", readFile(r.P.Done()))
+	r.ledgerHeadline("complete", fmt.Sprintf("goal met: %s accepted, goal checks: %s", count(r.S.Accepted, "milestone"), checksSummary(rs)), readFile(r.P.Done()))
 	r.roundUp(rs)
 	return r.save()
 }
@@ -1397,7 +1403,7 @@ func (r *Run) stepWork(ctx context.Context) error {
 	if r.lastFallback {
 		detail += " model=fallback"
 	}
-	r.ledger("worked", detail)
+	r.ledgerHeadline("worked", workedHeadline(res, r.S.WorkerTraceVerdict, r.lastFallback), detail)
 	return r.save()
 }
 
@@ -1436,6 +1442,7 @@ func (r *Run) stepCheck(ctx context.Context) error {
 	var rs []CheckResult
 	pass := false
 	if built {
+		r.announceChecks("check", len(m.Checks))
 		rs, pass = RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper(), r.checkEnv()...)
 		r.echoChecks("check", rs)
 	}
@@ -1494,7 +1501,7 @@ func (r *Run) stepCheck(ctx context.Context) error {
 	}
 	r.S.ChecksPassed = pass
 	r.S.Phase = PhaseReview
-	r.ledger("checked", fmt.Sprintf("pass=%v flags=%d %s", pass, nflags, failedSummary(rs)))
+	r.ledgerHeadline("checked", checkedHeadline(rs, built, nflags), fmt.Sprintf("pass=%v flags=%d %s", pass, nflags, failedSummary(rs)))
 	return r.save()
 }
 
@@ -1549,7 +1556,7 @@ func (r *Run) stepReview(ctx context.Context) error {
 		r.S.PrevAttempt = a
 		r.S.Attempt++
 		r.S.Phase = PhaseWork
-		r.ledger("continued", rev.Reason)
+		r.ledgerHeadline("continued", fmt.Sprintf("unfinished → worker continues as attempt %d: %s", r.S.Attempt, brief(rev.Reason)), rev.Reason)
 		return r.save()
 	default:
 		return r.reject(rev)
@@ -1566,7 +1573,7 @@ func (r *Run) accept(rev *spec.Review) error {
 		r.S.Accepted++
 		r.S.ConsecutiveAbandoned, r.S.ConsecutiveBlocked = 0, 0
 		r.S.Phase = PhasePlan
-		r.ledger("accepted", detail+": "+rev.Reason)
+		r.ledgerHeadline("accepted", r.acceptedHeadline(), detail+": "+rev.Reason)
 		return r.save()
 	}
 	if r.S.Git {
@@ -1581,7 +1588,7 @@ func (r *Run) accept(rev *spec.Review) error {
 	r.S.Accepted++
 	r.S.ConsecutiveAbandoned, r.S.ConsecutiveBlocked = 0, 0
 	r.S.Phase = PhasePlan
-	r.ledger("accepted", rev.Reason)
+	r.ledgerHeadline("accepted", r.acceptedHeadline(), rev.Reason)
 	return r.save()
 }
 
@@ -1606,7 +1613,7 @@ func (r *Run) block(out string) error {
 		need = report
 	}
 	need = truncate(oneLine(need), 400)
-	r.ledger("blocked", need)
+	r.ledgerHeadline("blocked", quoteTitle(r.S.MilestoneTitle)+" paused; worker needs: "+brief(need), need)
 	r.S.ConsecutiveBlocked++
 	r.S.Rejections, r.S.Continuations, r.S.PrevAttempt = 0, 0, 0
 	r.S.Phase = PhasePlan
@@ -1646,7 +1653,7 @@ func (r *Run) respec(rev *spec.Review) error {
 	if err := r.discardAttempt(); err != nil {
 		return err
 	}
-	r.ledger("respec", rev.Reason)
+	r.ledgerHeadline("respec", quoteTitle(r.S.MilestoneTitle)+" has a defective spec: "+brief(rev.Reason), rev.Reason)
 	r.S.Rejections, r.S.Continuations, r.S.PrevAttempt = 0, 0, 0
 	r.S.ConsecutiveAbandoned++
 	r.S.Phase = PhasePlan
@@ -1672,7 +1679,7 @@ func (r *Run) reject(rev *spec.Review) error {
 	if !r.S.Git && !r.isAssetMilestone() {
 		detail += " (not a git run: changes were NOT rolled back)"
 	}
-	r.ledger("rejected", detail)
+	r.ledgerHeadline("rejected", fmt.Sprintf("%s (rejection %d of %d): %s", quoteTitle(r.S.MilestoneTitle), r.S.Rejections+1, r.Cfg.Limits.MaxRejections, brief(rev.Reason)), detail)
 	r.S.Rejections++
 	r.S.Continuations = 0
 	r.S.PrevAttempt = 0
@@ -1686,9 +1693,9 @@ func (r *Run) reject(rev *spec.Review) error {
 	}
 	r.S.ConsecutiveAbandoned++
 	if tooBig {
-		r.ledger("abandoned", "the worker used its whole time budget: the milestone is too big to retry as-is")
+		r.ledgerHeadline("abandoned", quoteTitle(r.S.MilestoneTitle)+": too big, the worker used its whole time budget", "the worker used its whole time budget: the milestone is too big to retry as-is")
 	} else {
-		r.ledger("abandoned", fmt.Sprintf("after %d rejections", r.S.Rejections))
+		r.ledgerHeadline("abandoned", quoteTitle(r.S.MilestoneTitle)+" after "+count(r.S.Rejections, "rejection"), fmt.Sprintf("after %d rejections", r.S.Rejections))
 	}
 	if r.S.ConsecutiveAbandoned >= r.Cfg.Limits.MaxConsecutiveAbandon {
 		r.S.Phase = PhasePlan

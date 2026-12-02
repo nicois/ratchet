@@ -649,7 +649,7 @@ func cmdLog(args []string) (int, error) {
 	last := fs.Int("n", 0, "only the last N events (after filtering)")
 	milestone := fs.Int("milestone", 0, "only this milestone")
 	events := fs.String("event", "", "only these events, comma-separated (e.g. rejected,blocked)")
-	full := fs.Bool("full", false, "show each event's whole detail, not just its first line")
+	full := fs.Bool("full", false, "show each event's headline and whole detail")
 	if err := fs.Parse(args); err != nil {
 		return exitError, err
 	}
@@ -689,13 +689,20 @@ func cmdLog(args []string) (int, error) {
 			}
 		case *full:
 			fmt.Println(engine.FormatEntry(engine.LedgerEntry{Time: e.Time, Event: e.Event, Milestone: e.Milestone, Attempt: e.Attempt, Title: e.Title}, 0))
+			if e.Headline != "" {
+				fmt.Println("    " + e.Headline)
+			}
 			if d := strings.TrimSpace(e.Detail); d != "" {
 				for _, l := range strings.Split(d, "\n") {
 					fmt.Println("    " + l)
 				}
 			}
 		default:
-			fmt.Println(engine.FormatEntry(e, 160))
+			width := 160
+			if e.Headline != "" {
+				width = 0 // already short
+			}
+			fmt.Println(engine.FormatEntry(e, width))
 		}
 	}
 	return exitOK, nil

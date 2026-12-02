@@ -169,25 +169,24 @@ func (r *Run) reviewCommands() []string {
 // Ledger returns every ledger event, oldest first.
 func (r *Run) Ledger() ([]LedgerEntry, error) { return readLedger(r.P) }
 
-// FormatEntry renders one ledger event on one line (detail: first line,
-// cut to width runes; width <= 0 keeps it whole).
+// FormatEntry renders one ledger event on one line: its headline or, lacking
+// one, its title and the first line of its detail. The text is cut to width
+// runes; width <= 0 keeps it whole.
 func FormatEntry(e LedgerEntry, width int) string {
-	where := ""
-	if e.Milestone > 0 {
-		where = fmt.Sprintf("m%03d a%d", e.Milestone, e.Attempt)
+	title, d := "", e.Headline
+	if d == "" {
+		d = firstLine(e.Detail)
+		if e.Title != "" {
+			title = " \"" + e.Title + "\""
+		}
 	}
-	d := firstLine(e.Detail)
 	if width > 0 {
 		d = truncate(d, width)
-	}
-	title := ""
-	if e.Title != "" {
-		title = " \"" + e.Title + "\""
 	}
 	if d != "" {
 		d = ": " + d
 	}
-	return fmt.Sprintf("%s  %-8s  %-12s%s%s", e.Time.Local().Format("01-02 15:04"), where, e.Event, title, d)
+	return fmt.Sprintf("%s  %-8s  %-12s%s%s", e.Time.Local().Format("01-02 15:04"), e.milestoneLabel(), e.Event, title, d)
 }
 
 // Text renders a status for humans and calling agents.

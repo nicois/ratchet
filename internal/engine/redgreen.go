@@ -25,6 +25,7 @@ func (r *Run) redFirst(ctx context.Context, m *spec.Milestone) error {
 	if !r.Cfg.Limits.RedGreenEnabled() {
 		return nil
 	}
+	r.announceChecks("check", len(m.Checks))
 	rs, _ := RunChecks(ctx, r.S.Workdir, m.Checks, r.Cfg.Limits.CheckTimeout.Duration, r.checkWrapper(), r.checkEnv()...)
 	if r.S.Git {
 		// Checks must leave no trace, as after the work.

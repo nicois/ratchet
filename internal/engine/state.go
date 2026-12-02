@@ -232,6 +232,7 @@ type LedgerEntry struct {
 	Attempt   int       `json:"attempt,omitempty"`
 	Title     string    `json:"title,omitempty"`
 	Commit    string    `json:"commit,omitempty"`
+	Headline  string    `json:"headline,omitempty"` // one line for operators; see Summary
 	Detail    string    `json:"detail,omitempty"`
 }
 
