@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/nicois/ratchet/internal/config"
 	"github.com/nicois/ratchet/internal/gitx"
 	"github.com/nicois/ratchet/internal/harness"
+	"github.com/nicois/ratchet/internal/lab"
 	"github.com/nicois/ratchet/internal/prompts"
 	"github.com/nicois/ratchet/internal/sandbox"
 	"github.com/nicois/ratchet/internal/spec"
@@ -288,6 +290,9 @@ func validateGoal(text string) error {
 	}
 	errs = append(errs, spec.GitProblems(checks, "")...)
 	errs = append(errs, spec.CheckProblems(checks)...)
+	if _, _, err := lab.ParseConvention(text); err != nil {
+		errs = append(errs, err.Error())
+	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}
@@ -595,11 +600,22 @@ type promptData struct {
 	OpenConcerns                                                         []string
 	// ValidateTool names the harness tool that checks the role's output
 	// files as ratchet will; "" when the role has none.
-	ValidateTool               string
-	MaxConcerns                int
-	Milestones                 []string
-	Delivered                  string
-	DirectionEvery, DirectionN int
+	ValidateTool string
+	// Calc is set when the role has the calc tool; Lab when it can read the
+	// lab; LabObserve and LabRecord when it may run instruments and record
+	// evidence.
+	Calc, Lab, LabObserve, LabRecord bool
+	// LabDir is the lab's directory in the working directory.
+	LabDir string
+	// LabLanguage and LabNotes are the goal's "## Lab" agreement ("" when
+	// it has none); LabGo is set when that language is Go; LabPreferred is
+	// the configured language to propose when nothing calls for another.
+	LabLanguage, LabNotes, LabPreferred string
+	LabGo                               bool
+	MaxConcerns                         int
+	Milestones                          []string
+	Delivered                           string
+	DirectionEvery, DirectionN          int
 	// Curation.
 	CurationN, MaxHygiene                                      int
 	OutDeadEnds, OutCuration, OutDeclined                      string
@@ -846,6 +862,23 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 	if v := cfg.ValidateToolFor(role); v != nil {
 		d.ValidateTool = v.Name
 	}
+	labTools := cfg.LabToolsFor(role)
+	if role == config.RoleWorker && r.isAssetMilestone() {
+		// The working directory is read-only: nothing to record, and an
+		// asset recipe has no use for the lab.
+		labTools = []string{config.ToolCalc}
+	}
+	if len(labTools) > 0 {
+		d.Calc = slices.Contains(labTools, config.ToolCalc)
+		d.Lab = slices.Contains(labTools, config.ToolCatalog)
+		d.LabObserve = slices.Contains(labTools, config.ToolObserve)
+		d.LabRecord = slices.Contains(labTools, config.ToolHypothesis)
+		d.LabDir = filepath.Join(r.S.Workdir, lab.Dir)
+		d.LabPreferred = r.Cfg.Lab.PreferredLanguage
+		if c, ok, err := lab.ParseConvention(readFile(r.P.Goal())); ok && err == nil {
+			d.LabLanguage, d.LabNotes, d.LabGo = c.Language, strings.Join(strings.Fields(c.Notes), " "), c.IsGo()
+		}
+	}
 	name := role
 	if d.resume {
 		name = "resume"
@@ -881,6 +914,12 @@ func (r *Run) invoke(ctx context.Context, role, promptPath string, d promptData)
 		if td.ValidateToolFile, td.RatchetBin, err = r.writeValidateTool(); err != nil {
 			return nil, err
 		}
+	}
+	if len(labTools) > 0 {
+		if td.LabToolFile, td.RatchetBin, err = r.writeTool(r.P.LabTool(), tools.OmpLab); err != nil {
+			return nil, err
+		}
+		td.LabTools = strings.Join(labTools, ",")
 	}
 	if err := os.MkdirAll(td.SessionDir, 0o755); err != nil {
 		return nil, err
@@ -980,14 +1019,20 @@ func logTail(path string, n int) string {
 // directory, where every role's sandbox can read it, and returns its path
 // and the ratchet binary it runs.
 func (r *Run) writeValidateTool() (file, bin string, err error) {
-	file = r.P.ValidateTool()
+	return r.writeTool(r.P.ValidateTool(), tools.OmpValidate)
+}
+
+// writeTool (re)writes a harness tool definition into the run directory
+// and returns its path and the ratchet binary it runs.
+func (r *Run) writeTool(file string, content []byte) (string, string, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(file, tools.OmpValidate, 0o644); err != nil {
+	if err := os.WriteFile(file, content, 0o644); err != nil {
 		return "", "", err
 	}
-	if bin, err = os.Executable(); err != nil {
+	bin, err := os.Executable()
+	if err != nil {
 		return "", "", err
 	}
 	return file, bin, nil
@@ -1476,7 +1521,13 @@ func (r *Run) stepCheck(ctx context.Context) error {
 		if strings.TrimSpace(diff) == "" {
 			diff = "(empty: the worker changed nothing)\n"
 		}
-		fs, err := changeFlags(r.S.Workdir, r.S.Notch, m.AllowedPaths, m.NamedPaths, r.Cfg.Limits.MaxFileBytes)
+		allowed := m.AllowedPaths
+		if len(allowed) > 0 && slices.Contains(r.Cfg.LabToolsFor(config.RoleWorker), config.ToolHypothesis) {
+			// The lab belongs to the whole run: a worker adds instruments and
+			// evidence there whatever its milestone's paths.
+			allowed = append(slices.Clip(allowed), lab.Dir)
+		}
+		fs, err := changeFlags(r.S.Workdir, r.S.Notch, allowed, m.NamedPaths, r.Cfg.Limits.MaxFileBytes)
 		if err != nil {
 			return err
 		}

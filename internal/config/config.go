@@ -87,6 +87,9 @@ type Harness struct {
 	// the roles whose output ratchet validates call to check their files
 	// before they stop. Name "" disables it.
 	ValidateTool *ValidateTool `yaml:"validate_tool,omitempty"`
+	// LabTools is how the harness loads ratchet's lab tools (calc and the
+	// lab_* tools: see LabToolNames). Empty args disables them.
+	LabTools *LabTools `yaml:"lab_tools,omitempty"`
 	// ResumeArgs are spliced in at the "{{.ExtraArgs}}" marker when a role
 	// that ran out of time is retried, so the harness continues the
 	// stopped session (kept in {{.SessionDir}}) instead of starting over
@@ -103,6 +106,46 @@ type ValidateTool struct {
 	// rendered like the command ({{.ValidateToolFile}} is the tool
 	// definition ratchet writes into the run directory).
 	Args []string `yaml:"args"`
+}
+
+// LabTools describes how a harness loads ratchet's lab tools.
+type LabTools struct {
+	// Args are spliced in at the "{{.ExtraArgs}}" marker for every role
+	// that gets lab tools, rendered like the command ({{.LabToolFile}} is
+	// the tool definition ratchet writes into the run directory). Empty
+	// disables the lab tools.
+	Args []string `yaml:"args"`
+}
+
+// Lab tool names, as agents see them.
+const (
+	ToolCalc       = "calc"
+	ToolCatalog    = "lab_catalog"
+	ToolObserve    = "lab_observe"
+	ToolHypothesis = "lab_hypothesis"
+	ToolConclude   = "lab_conclude"
+)
+
+// LabToolNames are the lab tools each role gets. Every role that reasons
+// about numbers gets calc and can read the lab; a worker builds the
+// evidence (it alone records hypotheses, observations and conclusions); a
+// reviewer may re-run an instrument to check a claim, without recording.
+var LabToolNames = map[string][]string{
+	RoleWorker:    {ToolCalc, ToolCatalog, ToolObserve, ToolHypothesis, ToolConclude},
+	RoleReviewer:  {ToolCalc, ToolCatalog, ToolObserve},
+	RolePlanner:   {ToolCalc, ToolCatalog},
+	RoleAssessor:  {ToolCalc, ToolCatalog},
+	RoleDirection: {ToolCalc, ToolCatalog},
+	RoleCurator:   {ToolCalc, ToolCatalog},
+}
+
+// LabToolsFor returns the lab tools role gets, or nil if it gets none or
+// they are disabled.
+func (c *Config) LabToolsFor(role string) []string {
+	if c.Harness.LabTools == nil || len(c.Harness.LabTools.Args) == 0 {
+		return nil
+	}
+	return LabToolNames[role]
 }
 
 // ValidatedRoles are the roles whose output files ratchet validates when
@@ -254,6 +297,17 @@ type Config struct {
 	PromptsDir string `yaml:"prompts_dir,omitempty"`
 	// WorktreeRoot is where worktrees are created. Default: "<repo>/../<repo-name>.ratchet".
 	WorktreeRoot string `yaml:"worktree_root,omitempty"`
+	// Lab configures the run's lab (see internal/lab).
+	Lab Lab `yaml:"lab"`
+}
+
+// Lab configures the lab.
+type Lab struct {
+	// PreferredLanguage is the language the assessor proposes for a lab's
+	// instruments when neither the project's own code nor a dominant
+	// domain library calls for another. "go" also gets native support: an
+	// instrument may be a Go main package instead of a `run` script.
+	PreferredLanguage string `yaml:"preferred_language,omitempty"`
 }
 
 // Default returns the built-in configuration.
@@ -275,9 +329,11 @@ func Default() *Config {
 				Name: "ratchet_validate",
 				Args: []string{"-e", "{{.ValidateToolFile}}"},
 			},
+			LabTools:   &LabTools{Args: []string{"-e", "{{.LabToolFile}}"}},
 			ResumeArgs: []string{"--continue"},
 		},
 		Roles: map[string]*Role{},
+		Lab:   Lab{PreferredLanguage: "go"},
 		Sandbox: Sandbox{
 			Mode:     SandboxNone,
 			Writable: []string{"~/.omp", "~/.cache"},
@@ -338,7 +394,7 @@ var defaultTools = map[string][]string{
 
 // ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
 // tools flag (if the role has a tools list), the validate tool's args
-// (validated roles only) and its extra_args.
+// (validated roles only), the lab tools' args and its extra_args.
 func (c *Config) ArgsFor(role string) []string {
 	r := c.Roles[role]
 	if r == nil {
@@ -346,15 +402,24 @@ func (c *Config) ArgsFor(role string) []string {
 	}
 	var a []string
 	v := c.ValidateToolFor(role)
+	lab := c.LabToolsFor(role)
 	if len(r.Tools) > 0 && c.Harness.ToolsFlag != "" {
-		tools := r.Tools
+		tools := slices.Clip(r.Tools)
 		if v != nil && !slices.Contains(tools, v.Name) {
-			tools = append(slices.Clip(tools), v.Name)
+			tools = append(tools, v.Name)
+		}
+		for _, t := range lab {
+			if !slices.Contains(tools, t) {
+				tools = append(tools, t)
+			}
 		}
 		a = append(a, c.Harness.ToolsFlag+strings.Join(tools, ","))
 	}
 	if v != nil {
 		a = append(a, v.Args...)
+	}
+	if len(lab) > 0 {
+		a = append(a, c.Harness.LabTools.Args...)
 	}
 	return append(a, r.ExtraArgs...)
 }
@@ -438,6 +503,9 @@ func (c *Config) merge(b []byte) error {
 	}
 	if over.Harness.ValidateTool != nil {
 		c.Harness.ValidateTool = over.Harness.ValidateTool
+	}
+	if over.Harness.LabTools != nil {
+		c.Harness.LabTools = over.Harness.LabTools
 	}
 	if over.Harness.ResumeArgs != nil {
 		c.Harness.ResumeArgs = over.Harness.ResumeArgs
@@ -533,6 +601,9 @@ func (c *Config) merge(b []byte) error {
 	}
 	if over.PromptsDir != "" {
 		c.PromptsDir = over.PromptsDir
+	}
+	if over.Lab.PreferredLanguage != "" {
+		c.Lab.PreferredLanguage = over.Lab.PreferredLanguage
 	}
 	if over.WorktreeRoot != "" {
 		c.WorktreeRoot = over.WorktreeRoot

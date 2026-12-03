@@ -155,6 +155,9 @@ func (p Paths) Logs() string       { return filepath.Join(p.Dir, "logs") }
 
 // ValidateTool is where ratchet writes the harness's validate tool.
 func (p Paths) ValidateTool() string { return filepath.Join(p.Dir, "tools", "ratchet-validate.ts") }
+
+// LabTool is where ratchet writes the harness's lab tools.
+func (p Paths) LabTool() string      { return filepath.Join(p.Dir, "tools", "ratchet-lab.ts") }
 func (p Paths) RunnerLog() string    { return filepath.Join(p.Dir, "logs", "runner.log") }
 func (p Paths) AssessPrompt() string { return filepath.Join(p.Dir, "prompt-assessor.md") }
 

@@ -8,3 +8,10 @@ import _ "embed"
 //
 //go:embed omp-validate.ts
 var OmpValidate []byte
+
+// OmpLab is the omp extension that exposes ratchet's lab tools (calc,
+// lab_catalog, lab_observe, lab_hypothesis, lab_conclude) to an agent: it
+// registers those listed in RATCHET_LAB_TOOLS.
+//
+//go:embed omp-lab.ts
+var OmpLab []byte

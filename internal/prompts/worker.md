@@ -23,7 +23,27 @@ Background, if you need it:
 
 ## Assets you can use (read-only, at {{.AssetsDir}}/<name>; never copy them into the working directory)
 {{.AssetsList}}
-{{if .PrevHandoffFile}}
+{{if .Calc}}
+## Arithmetic
+Do all arithmetic (offsets, addresses, sizes, counts, alignments, unit conversions) with the `calc` tool, never in your head: hand arithmetic on hex values is wrong surprisingly often, and one wrong number can sink the whole milestone at review.
+{{end}}{{if .LabRecord}}
+## The lab: settle facts by measuring them
+The run keeps a lab in {{.LabDir}}: instruments (small, durable programs that each measure one thing) and a notebook of hypotheses and the evidence that settled them. It is kept for the whole run and is ALWAYS within your allowed paths. Use it for every fact your work depends on that is not already settled:
+1. `lab_catalog`: an instrument may already measure what you need, and a CONFIRMED or FALSIFIED hypothesis is an established fact you can build on (cite it as H<n>).
+2. `lab_hypothesis`: state what you believe, what an instrument will show if it is true, and what it would show if it is false. Do this BEFORE measuring.
+3. `lab_observe`: run an instrument. If none measures it, build or extend one first (below).
+4. `lab_conclude`: record confirmed, falsified or inconclusive, citing the observations (O<n>). A falsified hypothesis is a result: record it and form the next one.
+Scratch commands are fine for exploring and getting ideas; they never settle a fact. Never edit `lab/notebook.jsonl` or `lab/observations/` yourself: only the tools write them.
+
+To build an instrument, create `lab/instruments/<name>/` (lowercase name) with an `INSTRUMENT.md`: a first paragraph saying what it measures, and a line `Usage: <name> <args>`. {{if .LabLanguage}}Write it in {{.LabLanguage}}, the lab's agreed language (GOAL.md ## Lab{{if .LabNotes}}: {{.LabNotes}}{{end}}).{{else}}No lab language has been agreed (GOAL.md has no ## Lab section): use the language the existing instruments use; for the first one, use the project's own language if the instrument must call the project's code, otherwise {{.LabPreferred}}.{{end}} Then:
+{{if .LabGo}}- `main.go` (package main), in the lab's Go module `lab/go.mod` (if it is missing, create it: `cd lab && go mod init lab`). It measures and prints the result, plainly and briefly, without changing any file; ratchet builds it and runs it with your arguments from the working directory. Make it general (take addresses, offsets or names as arguments) so later steps can reuse it; extend an existing instrument rather than writing a near-copy.
+- `*_test.go`: its anchor. `go test` must pass only if the instrument gives the right answer on cases known independently (an established value, a second tool, a hand-checkable input). Evidence from an instrument whose anchor fails cannot settle anything.
+- Code that more than one instrument needs goes in `lab/lib/` (`import "lab/lib"`): move a helper there the second time you need it instead of copying it.
+{{else}}- `run`: an executable (with a `#!` line) that measures and prints the result, plainly and briefly, without changing any file. Make it general (take addresses, offsets or names as arguments) so later steps can reuse it; extend an existing instrument rather than writing a near-copy.
+- `anchor`: an executable that exits 0 only if `run` gives the right answer on cases known independently (an established value, a second tool, a hand-checkable input). Evidence from an instrument whose anchor fails cannot settle anything.
+- Code that more than one instrument needs goes in `lab/lib/`: move a helper there the second time you need it instead of copying it.
+{{end}}In {{.OutHandoff}}, cite the hypotheses (H<n>) behind the facts you relied on.
+{{end}}{{if .PrevHandoffFile}}
 ## You are continuing earlier work
 The previous worker did not finish{{if .WorkerExit}}: {{.WorkerExit}}{{else}}.{{end}}
 Their notes: {{.PrevHandoffFile}}

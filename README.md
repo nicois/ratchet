@@ -99,6 +99,7 @@ visible from every worktree), or `./.ratchet/runs/<id>/` outside git:
 | `refine/` | ratchet | each `ratchet refine` session's briefing, its draft goal and the GOAL.md it replaced (`GOAL.before.md`) |
 | `amendments/` | ratchet | each locked goal a human replaced by editing GOAL.md before `ratchet resume` (`<stamp>-GOAL.before.md`) |
 | `declined/` | ratchet | each `DECLINED.md` an agent wrote |
+| `tools/` | ratchet | the harness tool definitions it writes (`ratchet-validate.ts`, `ratchet-lab.ts`) |
 | `sessions/<m>-<a>-<role>/` | the harness | the agent's own transcript (`omp --session-dir`), for humans diagnosing what it did. Under bwrap, agents cannot read other agents' transcripts: they get only the handoff documents |
 
 ## Blocked workers and planner escalation
@@ -407,6 +408,83 @@ ratchet assess run --print A3           # show the sandboxed command instead
 ratchet assess cancel A3 --note "obsolete since m007"
 ```
 
+## The lab: settling facts by measuring them
+
+Weak models do arithmetic in their heads and explore with throwaway scripts.
+In one 29-attempt run, about one hex sum in six written in their reasoning was
+wrong, and several rejections came down to a hand-computed value. The lab
+gives every role a place to compute and measure instead, and gives the worker a
+discipline for turning a belief into an established fact.
+
+It lives in the working directory under `lab/`, so accepted work keeps it (it
+is committed with the milestone) and rejected work loses it:
+
+| Path | Purpose |
+|---|---|
+| `lab/instruments/<name>/INSTRUMENT.md` | what the instrument measures (first paragraph) and a `Usage:` line |
+| `lab/instruments/<name>/run` | executable, any language: measures and prints, changes nothing |
+| `lab/instruments/<name>/anchor` | executable: exits 0 only if `run` is right on independently known cases |
+| `lab/instruments/<name>/*.go` | instead of `run`: a Go main package in the lab module, built by ratchet; its `_test.go` files are the anchor (`go test`) |
+| `lab/go.mod`, `lab/lib/` | a Go lab's module, and helpers shared by instruments (`import "lab/lib"`) |
+| `lab/notebook.jsonl` | append-only: hypotheses, observations, conclusions (written only by the tools) |
+| `lab/observations/O<n>.txt` | each recorded observation's output (up to 64 KiB; the notebook hashes all of it) |
+
+**One language per lab.** Instruments only stop being rewritten if they can
+share helpers in `lab/lib`, and that needs a single language. The assessor
+proposes it in a `## Lab` section of GOAL.md, which you confirm with the rest
+of the goal:
+
+```
+## Lab
+Language: go
+No project code to call; the firmware files are parsed with the standard library.
+```
+
+Its rule: the project's own language when instruments must call the project's
+code (C# with the Unity Test Framework in a Unity project, TypeScript in a
+Node app); otherwise the language of a library the work depends on, if one
+dominates (Python with capstone for disassembly); otherwise
+`lab.preferred_language` (default `go`). Workers are told to write instruments
+in that language, reviewers to check it, and `lab_catalog` shows it. A goal
+without the section still works: workers keep to whatever language the
+existing instruments use. Ratchet runs any executable `run`, so the choice is
+a convention, not a restriction. Go gets native support: an instrument may be
+a Go main package with no `run` script, which `lab_observe` builds (`go build`
+in `lab/`; a build error is reported as such) and anchors with `go test`. Its
+recorded hash covers `lab/lib`, `go.mod` and `go.sum` too, because they change
+what it does.
+
+The tools, as agents see them:
+
+| Tool | Roles | What it does |
+|---|---|---|
+| `calc` | all dispatched roles | exact arithmetic with Python syntax and precedence, hex and decimal output; `align`, `bits`, `sext`, `bswap32`, ... It runs nothing and reads no files. |
+| `lab_catalog` | all dispatched roles (an asset-milestone worker gets only `calc`) | the instruments, and the hypotheses with their verdicts |
+| `lab_observe` | worker, reviewer | runs an instrument (its anchor first). A worker's observation is recorded as `O<n>`; a reviewer's is not. |
+| `lab_hypothesis` | worker | records a statement, its prediction and its falsifier before testing; returns `H<n>` |
+| `lab_conclude` | worker | confirmed / falsified / inconclusive, citing observations |
+
+The tools enforce the rules a prompt can only ask for:
+
+- a hypothesis needs a falsifier different from its prediction;
+- a conclusion may cite only observations recorded *after* its hypothesis
+  (predict, then measure);
+- an observation from an instrument whose anchor failed cannot confirm or
+  falsify anything;
+- a concluded hypothesis is final: revising it means stating a new one.
+
+Each observation records the instrument's content hash and the output's hash,
+so it can be re-run and compared later. `lab/` never raises an "outside the
+Allowed paths" flag. Planners may cite a concluded hypothesis as `H<n>`, as
+they cite assessments as `A<n>`. Reviewers are told to check that new anchors
+can actually fail, that conclusions follow from the cited outputs, and that
+the notebook was not edited by hand.
+
+The tools are an omp extension ratchet writes to
+`<run dir>/tools/ratchet-lab.ts` and loads with `-e` (`harness.lab_tools`).
+Each one runs `ratchet tool <name> --json PARAMS`, which you can also run
+yourself, e.g. `ratchet tool calc --json '{"expressions": "0x98000 - 0x1CC"}'`.
+
 ## Assets: reusable tools and data, under the same contract
 
 Things a run needs repeatedly but that are not deliverables (a cross-disassembler,
@@ -600,6 +678,10 @@ harness:
   # "{{.ExtraArgs}}" ({{.ValidateToolFile}} is the omp extension ratchet writes
   # into the run dir). {name: ""} turns it off, e.g. for a harness without -e.
   validate_tool: {name: ratchet_validate, args: [-e, "{{.ValidateToolFile}}"]}
+  # How the harness loads the lab tools (calc, lab_catalog, lab_observe,
+  # lab_hypothesis, lab_conclude); each role's share joins its tools list.
+  # {args: []} turns them off.
+  lab_tools: {args: [-e, "{{.LabToolFile}}"]}
   # Spliced in at "{{.ExtraArgs}}" when a role that ran out of time is retried,
   # so the harness continues its session in {{.SessionDir}}. [] = always start afresh.
   resume_args: [--continue]
@@ -640,6 +722,8 @@ limits:
 
 # prompts_dir: ~/ratchet-prompts   # <role>.md overrides the built-in prompt
 # worktree_root: ~/worktrees
+lab:
+  preferred_language: go          # proposed for a lab when neither the project's code nor a domain library calls for another
 ```
 
 ## Sandbox (bubblewrap)

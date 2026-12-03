@@ -75,7 +75,7 @@ func TestToolsDefaultsAndOverride(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
 	p := filepath.Join(dir, "c.yaml")
-	os.WriteFile(p, []byte("harness:\n  validate_tool: {name: \"\"}\nroles:\n  planner:\n    tools: [read, bash]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
+	os.WriteFile(p, []byte("harness:\n  validate_tool: {name: \"\"}\n  lab_tools: {args: []}\nroles:\n  planner:\n    tools: [read, bash]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
 	c, _, err := Load(dir, p)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestValidateToolArgs(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
 	p := filepath.Join(dir, "c.yaml")
-	os.WriteFile(p, []byte("roles:\n  planner:\n    tools: [read, ratchet_validate]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
+	os.WriteFile(p, []byte("harness:\n  lab_tools: {args: []}\nroles:\n  planner:\n    tools: [read, ratchet_validate]\n    extra_args: [--model, m]\n  reviewer:\n    tools: []\n"), 0o644)
 	c, _, err := Load(dir, p)
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +123,45 @@ func TestValidateToolArgs(t *testing.T) {
 	}
 	if got := strings.Join(readOnlyTools, ","); strings.Contains(got, "ratchet_validate") {
 		t.Errorf("default tools mutated: %s", got)
+	}
+}
+
+func TestLabToolArgs(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	p := filepath.Join(dir, "c.yaml")
+	os.WriteFile(p, []byte("roles:\n  planner:\n    tools: [read, calc]\n"), 0o644)
+	c, _, err := Load(dir, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string][]string{
+		// listed tools are not added twice; validate's args come first
+		RolePlanner: {"--tools=read,calc,ratchet_validate,lab_catalog", "-e", "{{.ValidateToolFile}}", "-e", "{{.LabToolFile}}"},
+		// unrestricted roles just load the extension
+		RoleWorker:   {"-e", "{{.LabToolFile}}"},
+		RoleReviewer: {"--tools=read,grep,glob,write,edit,ratchet_validate,calc,lab_catalog,lab_observe", "-e", "{{.ValidateToolFile}}", "-e", "{{.LabToolFile}}"},
+		// interactive roles get no lab tools
+		RoleConsult: {"--tools=read,grep,glob,bash"},
+	}
+	for role, want := range cases {
+		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: got %q want %q", role, got, want)
+		}
+	}
+	if got := c.LabToolsFor(RoleWorker); strings.Join(got, ",") != "calc,lab_catalog,lab_observe,lab_hypothesis,lab_conclude" {
+		t.Errorf("worker lab tools: %v", got)
+	}
+	if strings.Contains(strings.Join(readOnlyTools, ","), "calc") {
+		t.Error("default tools mutated")
+	}
+
+	os.WriteFile(p, []byte("harness:\n  lab_tools: {args: []}\n"), 0o644)
+	if c, _, err = Load(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	if c.LabToolsFor(RoleWorker) != nil || len(c.ArgsFor(RoleWorker)) != 0 {
+		t.Errorf("disabled lab tools still given: %v", c.ArgsFor(RoleWorker))
 	}
 }
 
@@ -159,6 +198,7 @@ func TestCuratorAndConsultDefaults(t *testing.T) {
 func TestWithFallback(t *testing.T) {
 	c := Default()
 	c.fill()
+	c.Harness.LabTools = nil
 	if c.FallbackFor(RoleWorker) != nil || c.WithFallback(RoleWorker) != c {
 		t.Fatal("no fallback configured")
 	}

@@ -42,6 +42,11 @@ type TemplateData struct {
 	// runs.
 	ValidateToolFile string
 	RatchetBin       string
+	// LabToolFile is ratchet's lab tools definition (harness.lab_tools);
+	// LabTools are the lab tools this role gets, comma-separated, which the
+	// definition registers.
+	LabToolFile string
+	LabTools    string
 	// Resume continues the session already in SessionDir: harness.resume_args
 	// are spliced in at the "{{.ExtraArgs}}" marker.
 	Resume bool
@@ -62,6 +67,8 @@ func (d TemplateData) env() []string {
 		"RATCHET_ATTEMPT=" + strconv.Itoa(d.Attempt),
 		"RATCHET_VALIDATE_TOOL_FILE=" + d.ValidateToolFile,
 		"RATCHET_BIN=" + d.RatchetBin,
+		"RATCHET_LAB_TOOL_FILE=" + d.LabToolFile,
+		"RATCHET_LAB_TOOLS=" + d.LabTools,
 	}
 }
 

@@ -14,6 +14,8 @@ You are the REVIEWER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of
 You will be STOPPED at {{.Deadline}} (about {{.RoleMinutes}} minutes from your start). Write {{.OutReview}} early with your current verdict and revise it as you go.
 {{if .ValidateTool}}
 Call the `{{.ValidateTool}}` tool as soon as you have a first draft of your output files: it checks them exactly as ratchet will when you stop, and lists every problem. Fix what it reports and call it again; finish only when it says VALID. It takes no arguments.
+{{end}}{{if .Calc}}
+Do all arithmetic (offsets, addresses, sizes, counts, alignments, unit conversions) with the `calc` tool, never in your head: hand arithmetic on hex values is wrong surprisingly often, and a wrong number in a file you write misleads every later step.{{if .Lab}} `lab_catalog` lists the run's lab instruments and hypotheses: a CONFIRMED or FALSIFIED hypothesis is a measured fact, which you may cite as H<n>.{{end}}
 {{end}}
 ## Decide one verdict
 - accept: every check passed AND the change does what the Objective says AND nothing out of scope was changed.
@@ -25,7 +27,16 @@ Be strict. Passing checks are necessary, not sufficient: look for hard-coded res
 {{if .AssetName}}For an asset, judge the RECIPE: it must fetch from a reputable, specific source (pinned versions or checksums where possible), build only into $OUT, and produce what the Purpose claims. Reject recipes that download unpinned "latest" artifacts from unknown hosts or do things unrelated to the asset. The asset must work as-is for later steps (read-only home, private /tmp): any environment variables, config directories or flags it needs must be provided by wrapper scripts in its bin/, and the checks must exercise the tool through those wrappers.
 {{else}}Flags are not automatic rejections - some binaries and out-of-scope edits are legitimate - but each must be justified by the spec. Tools, downloads and large generated data committed to the working directory are NOT legitimate: they belong in an asset. A deliverable that quietly works around a missing or broken tool should be rejected: the worker should have stopped and reported itself blocked.
 {{end}}
-
+{{if .Lab}}
+## The lab ({{.LabDir}})
+Workers settle facts with lab instruments (`lab/instruments/<name>/`: an INSTRUMENT.md, then an executable `run` with an `anchor` test, or a Go main package whose `_test.go` files are its anchor) and record hypotheses, observations and conclusions in `lab/notebook.jsonl` (outputs in `lab/observations/O<n>.txt`). Ratchet writes the notebook through its tools, which enforce predict-before-measure and refuse evidence from an instrument whose anchor fails. When the change touches the lab:
+- A new or changed instrument must measure what its INSTRUMENT.md says, and its anchor must test it against something independently known (a value established earlier, a second decoder, a hand-checkable case). An anchor that cannot fail (`exit 0`, or re-running `run` and comparing it with itself) is a defect.
+- Each conclusion must follow from the observations it cites: read their output files. "Confirmed" on an observation that cannot tell the prediction from the falsifier is a defect.
+{{if .LabLanguage}}- Instruments must be written in the lab's agreed language, {{.LabLanguage}} (GOAL.md ## Lab), so they can share `lab/lib`; a helper copied between instruments instead of moved there is a weakness.
+{{end}}- The notebook and observation files are append-only records written by ratchet's tools: any hand edit (a changed or deleted line, an output file that does not match the notebook) is grounds for rejection.
+{{if .LabObserve}}You may re-run an instrument with `lab_observe` to spot-check a claim (your observations are not recorded).
+{{end}}A value the deliverable depends on that was worked out by hand rather than measured or computed is a weakness: weigh it, and say so.
+{{end}}
 ## Write {{.OutReview}} in exactly this shape
 ```
 VERDICT: <accept|reject|continue|respec>

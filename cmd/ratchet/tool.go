@@ -7,16 +7,20 @@ import (
 	"strings"
 )
 
+const toolUsage = "usage: ratchet tool validate [--role ROLE] [--out DIR] [--run-dir DIR]\n" +
+	"       ratchet tool calc|lab-catalog|lab-observe|lab-hypothesis|lab-conclude --json PARAMS"
+
 // cmdTool runs a tool an agent calls from inside its harness session. The
 // harness exports the role's context (RATCHET_ROLE, RATCHET_RUN_DIR,
-// RATCHET_OUT_DIR), so an agent's call needs no arguments.
+// RATCHET_OUT_DIR, RATCHET_WORKDIR, ...), so an agent's call needs no
+// arguments beyond the tool's own parameters.
 func cmdTool(args []string) (int, error) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return exitError, errors.New("usage: ratchet tool validate [--role ROLE] [--out DIR] [--run-dir DIR]")
+		return exitError, errors.New(toolUsage)
 	}
 	name, args := args[0], args[1:]
 	if name != "validate" {
-		return exitError, fmt.Errorf("unknown tool %q (tools: validate)", name)
+		return cmdLabTool(name, args)
 	}
 	var c common
 	fs := newFlags("tool validate", &c)
