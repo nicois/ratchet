@@ -116,6 +116,7 @@ type Entry struct {
 	Role      string    `json:"role,omitempty"`
 
 	// hypothesis
+	Question   string `json:"question,omitempty"` // e.g. "Q1": which of the milestone's questions it addresses
 	Statement  string `json:"statement,omitempty"`
 	Prediction string `json:"prediction,omitempty"`
 	Falsifier  string `json:"falsifier,omitempty"`
@@ -241,10 +242,16 @@ func lock(path string) (func(), error) {
 	}
 }
 
+var questionID = regexp.MustCompile(`^Q[1-9][0-9]*$`)
+
 // Hypothesis records a claim before it is tested and returns its id.
-func (l *Lab) Hypothesis(statement, prediction, falsifier string) (Entry, error) {
+// question, if not empty, names the milestone question it addresses (Q1).
+func (l *Lab) Hypothesis(question, statement, prediction, falsifier string) (Entry, error) {
+	question = strings.ToUpper(strings.TrimSpace(question))
 	statement, prediction, falsifier = strings.TrimSpace(statement), strings.TrimSpace(prediction), strings.TrimSpace(falsifier)
 	switch {
+	case question != "" && !questionID.MatchString(question):
+		return Entry{}, fmt.Errorf("question must look like Q1, Q2, ... (the numbered questions in the spec), got %q", question)
 	case statement == "":
 		return Entry{}, errors.New("statement is empty: say what you believe is true")
 	case prediction == "":
@@ -254,7 +261,7 @@ func (l *Lab) Hypothesis(statement, prediction, falsifier string) (Entry, error)
 	case strings.EqualFold(prediction, falsifier):
 		return Entry{}, errors.New("the falsifier must be an outcome different from the prediction")
 	}
-	return l.append(Entry{Type: "hypothesis", Statement: statement, Prediction: prediction, Falsifier: falsifier}, "H", nil)
+	return l.append(Entry{Type: "hypothesis", Question: question, Statement: statement, Prediction: prediction, Falsifier: falsifier}, "H", nil)
 }
 
 // Conclude records a verdict on an open hypothesis. Confirmed and falsified
@@ -752,13 +759,13 @@ func (l *Lab) Catalog(query string) (string, error) {
 			if len(c.Observations) > 0 {
 				line += " by " + strings.Join(c.Observations, ", ")
 			}
-			line += "] " + e.Statement
+			line += "]" + questionTag(e) + " " + e.Statement
 			if keep(line) {
 				closed = append(closed, line)
 			}
 			continue
 		}
-		line := fmt.Sprintf("- %s [OPEN] %s | predicts: %s | falsified if: %s", e.ID, e.Statement, e.Prediction, e.Falsifier)
+		line := fmt.Sprintf("- %s [OPEN]%s %s | predicts: %s | falsified if: %s", e.ID, questionTag(e), e.Statement, e.Prediction, e.Falsifier)
 		if keep(line) {
 			open = append(open, line)
 		}
@@ -770,4 +777,11 @@ func (l *Lab) Catalog(query string) (string, error) {
 		b.WriteString(s + "\n")
 	}
 	return b.String(), nil
+}
+
+func questionTag(e Entry) string {
+	if e.Question == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (m%03d %s)", e.Milestone, e.Question)
 }

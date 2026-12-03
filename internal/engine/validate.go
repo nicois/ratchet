@@ -67,7 +67,7 @@ func (r *Run) checkPlannerOut(out string) (parsed *spec.Milestone, asked *spec.A
 		}
 	default:
 		p := filepath.Join(out, outSpec)
-		m, err := spec.ParseMilestone(readFile(p))
+		m, err := r.parseMilestone(readFile(p), r.S.Milestone)
 		if err != nil {
 			errs = append(errs, p+": "+err.Error())
 		}

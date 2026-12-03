@@ -83,6 +83,7 @@ const defs: Def[] = [
 		parameters: {
 			type: "object",
 			properties: {
+				question: str("in an inquiry milestone: the question it addresses, Q1, Q2, ... (a confirmed or falsified verdict settles it)"),
 				statement: str("what you believe is true, specific enough to be wrong"),
 				prediction: str("what an instrument's output will show if the statement is true"),
 				falsifier: str("what an instrument's output would show if the statement is false"),

@@ -23,6 +23,7 @@ type labParams struct {
 	Query        string   `json:"query"`
 	Instrument   string   `json:"instrument"`
 	Args         []string `json:"args"`
+	Question     string   `json:"question"`
 	Statement    string   `json:"statement"`
 	Prediction   string   `json:"prediction"`
 	Falsifier    string   `json:"falsifier"`
@@ -92,7 +93,7 @@ func cmdLabTool(name string, args []string) (int, error) {
 			return labResult("", errors.New("only a worker in a milestone that may change the working directory records hypotheses and conclusions"))
 		}
 		if name == "lab-hypothesis" {
-			e, err := l.Hypothesis(p.Statement, p.Prediction, p.Falsifier)
+			e, err := l.Hypothesis(p.Question, p.Statement, p.Prediction, p.Falsifier)
 			if err != nil {
 				return labResult("", err)
 			}
@@ -119,4 +120,34 @@ func labResult(text string, err error) (int, error) {
 func envInt(k string) int {
 	n, _ := strconv.Atoi(os.Getenv(k))
 	return n
+}
+
+// cmdLab runs `ratchet lab verify`, the check ratchet generates for an
+// inquiry milestone (run from the working directory, like any check).
+func cmdLab(args []string) (int, error) {
+	if len(args) == 0 || args[0] != "verify" {
+		return exitError, errors.New("usage: ratchet lab verify --milestone N --questions K [--workdir DIR]")
+	}
+	fs := flag.NewFlagSet("lab verify", flag.ContinueOnError)
+	milestone := fs.Int("milestone", 0, "the inquiry milestone")
+	questions := fs.Int("questions", 0, "how many questions its spec asks")
+	workdir := fs.String("workdir", ".", "the working directory")
+	if err := fs.Parse(args[1:]); err != nil {
+		return exitError, err
+	}
+	if *milestone <= 0 || *questions <= 0 {
+		return exitError, errors.New("--milestone and --questions are required")
+	}
+	wd, err := filepath.Abs(*workdir)
+	if err != nil {
+		return exitError, err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	report, ok := (&lab.Lab{Workdir: wd}).Verify(ctx, *milestone, *questions, labObserveTimeout)
+	fmt.Print(report)
+	if !ok {
+		return exitError, nil
+	}
+	return exitOK, nil
 }

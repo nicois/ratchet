@@ -461,7 +461,7 @@ The tools, as agents see them:
 | `calc` | all dispatched roles | exact arithmetic with Python syntax and precedence, hex and decimal output; `align`, `bits`, `sext`, `bswap32`, ... It runs nothing and reads no files. |
 | `lab_catalog` | all dispatched roles (an asset-milestone worker gets only `calc`) | the instruments, and the hypotheses with their verdicts |
 | `lab_observe` | worker, reviewer | runs an instrument (its anchor first). A worker's observation is recorded as `O<n>`; a reviewer's is not. |
-| `lab_hypothesis` | worker | records a statement, its prediction and its falsifier before testing; returns `H<n>` |
+| `lab_hypothesis` | worker | records a statement, its prediction and its falsifier before testing (in an inquiry, also the question it addresses); returns `H<n>` |
 | `lab_conclude` | worker | confirmed / falsified / inconclusive, citing observations |
 
 The tools enforce the rules a prompt can only ask for:
@@ -484,6 +484,58 @@ The tools are an omp extension ratchet writes to
 `<run dir>/tools/ratchet-lab.ts` and loads with `-e` (`harness.lab_tools`).
 Each one runs `ratchet tool <name> --json PARAMS`, which you can also run
 yourself, e.g. `ratchet tool calc --json '{"expressions": "0x98000 - 0x1CC"}'`.
+
+## Inquiry milestones: finding things out before delivering
+
+Besides `code` and `asset`, a planner can choose a third milestone kind,
+`inquiry`. It settles 1 to 3 questions by measurement and produces no
+deliverable. Planners are told to choose it whenever the next step depends on
+something nobody has established, and to work in two phases: inquiries until
+every fact the deliverable needs is a settled question, then `code` milestones
+that turn the answers into the deliverable and cite them. Asking one worker to
+discover and deliver at once is how runs fail. In the foxess run, the
+milestone that wrote the report was rejected twice, for unpinned numbers and
+mis-typed addresses, and then abandoned.
+
+```
+# Pin the 16-bit literal-load formula
+
+## Kind
+inquiry
+
+## Objective
+Know how 16-bit LDR-literal loads resolve, so the surface probe can find them.
+
+## Questions
+1. Which base does a 16-bit LDR-literal use in this image: Align(PC+4, 4)?
+2. Do all 0x3413 accesses go through the 0x587F0 pool entry?
+
+## Known
+- instrument `thumb_decode` (capstone, anchored by H4)
+
+## Out of scope
+- updating the probe
+```
+
+The spec has no Deliverable, Steps or Checks. Ratchet writes the check itself,
+`ratchet lab verify --milestone N --questions K`, and the worker may change
+only `lab/`. The check passes when:
+
+- the notebook obeys the tools' rules, and every kept output matches its hash
+  (a hand-edited notebook fails);
+- every instrument runs and every anchor passes;
+- every observation cited by this milestone's confirmed or falsified
+  conclusions gives the same output when run again;
+- at least one question is settled: a hypothesis tagged with its id (`Q1`)
+  was confirmed or falsified.
+
+So it is red before the work and green once something is truly established.
+The worker gets an investigator's prompt: settle the questions by measuring,
+since nothing worked out in its head counts. The reviewer judges whether each
+settled answer is right, and accepts when they are, even if some questions are
+still open. Ratchet keeps the settled answers (they are committed with the
+notch) and tells the next planner which questions were settled, by which
+hypotheses, and which are still open.
 
 ## Assets: reusable tools and data, under the same contract
 

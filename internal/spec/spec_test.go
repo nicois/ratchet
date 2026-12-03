@@ -219,3 +219,25 @@ func TestAllowedPathsWithProse(t *testing.T) {
 		t.Fatalf("%q", m.AllowedPaths)
 	}
 }
+
+func TestParseInquiry(t *testing.T) {
+	good := "# Pin the literal-load formula\n\n## Kind\ninquiry\n\n## Objective\nKnow how 16-bit literal loads resolve.\n\n## Questions\n1. Which base does a 16-bit LDR-literal use in this image?\n2. Do all 0x3413 accesses go through the 0x587F0 pool entry?\n\n## Known\n- instrument `thumb_decode`\n\n## Out of scope\n- writing the report\n"
+	m, err := ParseMilestone(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Kind != KindInquiry || len(m.Questions) != 2 || m.Questions[1] != "Do all 0x3413 accesses go through the 0x587F0 pool entry?" || len(m.Checks) != 0 {
+		t.Fatalf("m = %+v", m)
+	}
+	for name, bad := range map[string]string{
+		"checks":       good + "\n## Checks\n```checks\ntest -f x\n```\n",
+		"deliverable":  good + "\n## Deliverable\n- report.md\n",
+		"too many":     strings.Replace(good, "2. Do", "2. A?\n3. B?\n4. Do", 1),
+		"no list":      strings.NewReplacer("1. Which", "Which", "2. Do", "Do").Replace(good),
+		"no questions": strings.Replace(good, "## Questions", "## Puzzles", 1),
+	} {
+		if _, err := ParseMilestone(bad); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

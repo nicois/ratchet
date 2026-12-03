@@ -196,6 +196,25 @@ S
     echo "hello.txt exists and contains hi" > "$od/DONE.md"
     exit 0
   fi
+  # inquiry: m1 settles what the greeting is before m2 writes it.
+  if [ "$mode" = inquiry ] && ! grep -q '"verdict":"confirmed"' "$wd/lab/notebook.jsonl" 2>/dev/null; then
+    printf '# Find the greeting
+
+## Kind
+inquiry
+
+## Objective
+Know what hello.txt must hold.
+
+## Questions
+1. Does the greet instrument print hi?
+2. Is the greeting always lower case?
+
+## Out of scope
+- writing hello.txt
+' > "$out"
+    exit 0
+  fi
   if [ "$mode" = alreadygreen ]; then
     # The first spec has a check that passes before any work; told so, the
     # planner justifies it as a regression guard.
@@ -275,6 +294,18 @@ R
     "$RATCHET_ASSETS/greeter/bin/greet" > "$wd/hello.txt"
     if [ "$mode" = asset ] || [ "$mode" = assetsb ]; then head -c 2000000 /dev/zero > "$wd/blob.bin"; fi
     printf '## Done\n- hello.txt\n' > "$out"
+    exit 0
+  fi
+  if [ "$mode" = inquiry ] && grep -q 'You are the INVESTIGATOR' "$RATCHET_PROMPT_FILE"; then
+    d="$wd/lab/instruments/greet"; mkdir -p "$d"
+    printf '# greet\n\nPrints the greeting.\n\nUsage: greet\n' > "$d/INSTRUMENT.md"
+    printf '#!/bin/sh\necho hi\n' > "$d/run"
+    printf '#!/bin/sh\n[ "$(./lab/instruments/greet/run)" = hi ]\n' > "$d/anchor"
+    chmod +x "$d/run" "$d/anchor"
+    "$RATCHET_BIN" tool lab-hypothesis --json '{"question":"Q1","statement":"greet prints hi","prediction":"its output is hi","falsifier":"its output is anything else"}'
+    "$RATCHET_BIN" tool lab-observe --json '{"instrument":"greet"}'
+    "$RATCHET_BIN" tool lab-conclude --json '{"hypothesis":"H1","verdict":"confirmed","observations":["O1"],"reasoning":"printed hi"}'
+    printf '## Done\n- Q1 settled by H1\n## Remaining\n- Q2 open\n' > "$out"
     exit 0
   fi
   if [ "$mode" = tamper ]; then

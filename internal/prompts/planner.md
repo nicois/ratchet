@@ -63,9 +63,11 @@ Otherwise:
 First choose the milestone KIND:
 - `code` (the default): changes files in the working directory. The deliverable belongs in the repository.
 - `asset: <name>`: produces a reusable, read-only ASSET outside the repository: a tool, a downloaded reference, a large derived dataset. Choose this when something is needed by more than one milestone (or by checks) but is not itself a deliverable. The worker writes a recipe; ratchet runs it and mounts the result at {{.AssetsDir}}/<name> for every later step. Assets never change: to improve one, plan a new name. Also choose this for a SLOW, deterministic tool run whose output later steps reuse (a full Ghidra/disassembler analysis, a large export, a long build): the worker only writes the recipe, and ratchet runs it with its own, longer time limit ({{.RecipeMinutes}} minutes) instead of the worker's {{.WorkerMinutes}}. Plan an asset milestone when a worker was blocked needing one (see history).
-Never plan a code milestone that commits tools, downloads or large generated data into the working directory; that is what assets are for.
+{{if .InquiryAvailable}}- `inquiry`: settles 1 to {{.MaxQuestions}} QUESTIONS by measurement, using the run's lab (instruments in `lab/instruments/`, a notebook of hypotheses and the evidence that settled them); it produces no deliverable. Choose it whenever the next step depends on facts nobody has established: when a spec would otherwise have to state a value you do not have, when a rejection or dead end came from a wrong fact, and early in any goal that is mostly about finding things out. The worker states a hypothesis per question, measures with an anchored instrument (building one if needed) and concludes; ratchet writes the check itself (the lab is sound, its evidence reproduces, and at least one question is settled), and keeps settled answers even when others stay open. A settled question is an established fact: cite it as H<n>.
+Plan in two phases: inquiries first, until every fact the deliverable needs is a settled question; then `code` milestones that turn settled answers into the deliverable's shape, citing them. Do not ask a code milestone to discover and deliver at once.
+{{end}}Never plan a code milestone that commits tools, downloads or large generated data into the working directory; that is what assets are for.
 
-A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
+A. Write the milestone spec to {{.OutSpec}} in exactly this shape{{if .InquiryAvailable}} (an inquiry's shape follows){{end}}:
 
 ```
 # <milestone title, under 10 words>
@@ -94,7 +96,30 @@ A. Write the milestone spec to {{.OutSpec}} in exactly this shape:
 ```
 ```
 
-Rules for a good milestone:
+{{if .InquiryAvailable}}For an `inquiry`, write the spec in this shape instead (no Deliverable, Steps, Allowed paths or Checks: ratchet supplies the check, and the worker may change only `lab/`):
+
+```
+# <title, under 10 words>
+
+## Kind
+inquiry
+
+## Objective
+<one sentence: what will be known afterwards, and why the goal needs it>
+
+## Questions
+1. <a question an instrument can answer: yes/no, or a specific value>
+2. <optional; at most {{.MaxQuestions}}, most important first>
+
+## Known
+<optional bullets: settled hypotheses (H<n>), assessments (A<n>) and instruments that bear on these questions>
+
+## Out of scope
+<bullets: e.g. writing the report; questions for a later inquiry>
+```
+Good questions are narrow and checkable ("Which base does a 16-bit LDR-literal use in this image: Align(PC+4, 4)?"), not "understand the module".
+
+{{end}}Rules for a good milestone:
 - Small: about {{.WorkerMinutes}} minutes of work for one engineer, INCLUDING the time any tool takes to run. If a step runs a slow tool, that step is an asset milestone of its own. If in doubt, make it smaller. Recent history shows what each accepted milestone cost (`[cost: ...]`): if recent ones needed more than one attempt, came near the worker budget or made very large changes, plan smaller.
 - One deliverable: at most {{.MaxDeliverables}} items under `## Deliverable` (ratchet rejects more). No "and also".
 - Never state as fact something that is not yet established. A spec or check may assert a specific value (an offset, an encoding, an address, a count) only if STATE, notes, an accepted artifact, a vetted assessment result (cite it as A<n>){{if .Lab}} or a concluded lab hypothesis (cite it as H<n>){{end}} establishes it - and the spec must say which. When the value is what this milestone is meant to discover, check structure, reproducibility and consistency instead (the file exists and parses; the probe's output matches an independent recomputation), not a guessed value.
@@ -103,7 +128,7 @@ Rules for a good milestone:
 - Ratchet commits accepted work itself. No step may run git (commit, add, push, stash, ...) and no check may inspect git state.
 - Asset milestone checks must USE the tool exactly as later steps will - a real invocation of its wrapper in $RATCHET_ASSETS/<name>/bin on real input, not just `test -x` or `--version` - e.g. `"$RATCHET_ASSETS/xtensa-objdump/bin/xtensa-objdump" -D -b binary -m xtensa <file> | grep -q <expected>`. Checks run under the same restrictions as later steps (read-only home, private /tmp), so a tool that needs extra environment or a writable config directory fails here rather than later.
 - If a worker was blocked by a problem with an existing asset (for example it needed an environment variable to run), assets are immutable: plan a corrected asset under a new name (e.g. <name>-v2) whose wrapper handles it.
-- "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.
+{{if .InquiryAvailable}}- To find something out, plan an `inquiry`, not a code milestone whose deliverable is a findings file.{{else}}- "Investigate X" is only allowed if the deliverable is a specific findings file in the working directory, and a check tests that the file exists and is non-empty.{{end}}
 
 B. Rewrite {{.OutState}} (a copy of the current state is already there; at most {{.MaxStateLines}} lines) with these sections: `## Done so far`, `## Current understanding`, `## Known problems`. Only ESTABLISHED facts belong here; plans and guesses go in the roadmap. It replaces the old content entirely.
 

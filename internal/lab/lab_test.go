@@ -102,13 +102,13 @@ func TestLabFlow(t *testing.T) {
 		t.Fatalf("kept output %q, %v", b, err)
 	}
 
-	if _, err := l.Hypothesis("greets", "says hello", "says hello"); err == nil {
+	if _, err := l.Hypothesis("", "greets", "says hello", "says hello"); err == nil {
 		t.Error("identical prediction and falsifier accepted")
 	}
-	if _, err := l.Hypothesis("greets", "says hello", ""); err == nil {
+	if _, err := l.Hypothesis("", "greets", "says hello", ""); err == nil {
 		t.Error("missing falsifier accepted")
 	}
-	h, err := l.Hypothesis("greet greets its argument", "output is 'hello world'", "output lacks 'world'")
+	h, err := l.Hypothesis("", "greet greets its argument", "output is 'hello world'", "output lacks 'world'")
 	must(t, err)
 	if h.ID != "H1" || h.Milestone != 3 || h.Role != "worker" {
 		t.Fatalf("h = %+v", h)

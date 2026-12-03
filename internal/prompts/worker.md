@@ -1,4 +1,4 @@
-You are the WORKER for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of a ratchet run.
+You are the {{if .Inquiry}}INVESTIGATOR{{else}}WORKER{{end}} for milestone {{.MilestoneLabel}} (attempt {{.Attempt}}) of a ratchet run.
 
 {{if .FilesystemNote}}{{.FilesystemNote}}
 {{end}}{{if .Feedback}}## Note from ratchet
@@ -14,6 +14,12 @@ Read the milestone spec: {{.SpecFile}}
 4. Write {{.OutPurpose}}: one line saying what the asset is, its wrapper command(s), and what it is for.
 5. Test it yourself: `OUT=$(mktemp -d) bash {{.OutRecipe}}` and run the spec's checks against the result (ratchet will mount the real build at {{.AssetsDir}}/{{.AssetName}}).
 Ratchet runs your recipe itself afterwards; what you build by hand is discarded.
+{{else if .Inquiry}}This is an INQUIRY milestone. Your job is to SETTLE ITS QUESTIONS by measuring, using the lab (below). You write no report and no deliverable: a later milestone turns the answers into one.
+{{range .Questions}}- {{.}}
+{{end}}
+A question is settled only when a hypothesis tagged with its id (`lab_hypothesis` with `question: "Q1"`) is concluded confirmed or falsified, on observations from an anchored instrument. Nothing you work out in your head, in scratch code or in prose counts. Phrase each hypothesis so that its verdict answers the question: for "what is X?", state a value ("X is 0x587F0"), so that a confirmation settles it; a falsified guess narrows the question, so go on to the next hypothesis.
+
+Ratchet's check (`ratchet lab verify`) passes when the lab is sound (every anchor passes, the notebook was written only by the tools, every cited observation gives the same output when run again) and at least one question is settled. Settle the most important question first, then as many more as you can. Settled answers are kept even if you run out of time; open questions go back to the planner. Change only `lab/`.
 {{else}}Do exactly what it says, in the working directory {{.Workdir}}. Nothing more.
 {{end}}
 Background, if you need it:
@@ -80,7 +86,17 @@ If you are unwilling to do all or part of this task, or conflicted about it, do 
 - You will be STOPPED at {{.Deadline}} (about {{.WorkerMinutes}} minutes from your start; run `date` to check the time). Write {{.OutHandoff}} EARLY - as soon as you have done your first real step - and update it as you go, so it is accurate even if you are stopped mid-task.{{if .AssetName}} Likewise write {{.OutRecipe}} and {{.OutPurpose}} early and keep them current.{{end}} Around 10 minutes before the deadline, stop starting new work and finalise.
 
 ## Unless you are blocked, before you stop ALWAYS write {{.OutHandoff}}
+{{if .Inquiry}}```
+## Done
+<each question: settled by H<n> (verdict, and the answer in one line), or open>
+## Checks
+<the output of the check command: run it yourself>
+## Remaining
+<for each open question: the best next hypothesis, and the instrument it needs>
+## Surprises
+<anything the next agent should know, or "none">
 ```
+{{else}}```
 ## Done
 <what you changed, file by file>
 ## Checks
@@ -90,4 +106,4 @@ If you are unwilling to do all or part of this task, or conflicted about it, do 
 ## Surprises
 <anything the next agent should know, or "none">
 ```
-Then stop.
+{{end}}Then stop.

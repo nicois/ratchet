@@ -82,6 +82,10 @@ Usage:
                             for agents: check a role's output files as ratchet
                             will when the agent stops (defaults from the
                             agent's RATCHET_* environment); exit 0 if valid
+  ratchet lab verify --milestone N --questions K [--workdir DIR]
+                            an inquiry milestone's check (ratchet writes it):
+                            the lab is sound and at least one of the K
+                            questions is settled; exit 0 if so
   ratchet version
 
 Common flags: --run-dir DIR (default: the current run for this repo/dir), --config FILE
@@ -152,6 +156,8 @@ func main() {
 		code, err = cmdAssess(args)
 	case "tool":
 		code, err = cmdTool(args)
+	case "lab":
+		code, err = cmdLab(args)
 	case "version", "--version":
 		fmt.Println("ratchet", version)
 	case "help", "-h", "--help":

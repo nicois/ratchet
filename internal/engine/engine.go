@@ -46,6 +46,51 @@ type Run struct {
 	// assessSkipped are the standing assessments the latest refresh left
 	// unrun because the budget ran out.
 	assessSkipped []int
+	// Bin is the ratchet binary agents' tools and generated checks run
+	// (default: this executable).
+	Bin string
+}
+
+// ratchetBin is the ratchet binary for agents' tools and generated checks.
+func (r *Run) ratchetBin() (string, error) {
+	if r.Bin != "" {
+		return r.Bin, nil
+	}
+	return os.Executable()
+}
+
+func (r *Run) isInquiry() bool { return r.S.MilestoneKind == spec.KindInquiry }
+
+// labRecords reports whether workers get the tools that record evidence,
+// which an inquiry needs.
+func (r *Run) labRecords() bool {
+	return slices.Contains(r.Cfg.LabToolsFor(config.RoleWorker), config.ToolHypothesis)
+}
+
+// parseMilestone parses milestone n's spec. An inquiry gets its check and
+// allowed paths from ratchet: `ratchet lab verify`, which passes when the
+// lab is sound and at least one question is settled, and only the lab.
+func (r *Run) parseMilestone(text string, n int) (*spec.Milestone, error) {
+	m, err := spec.ParseMilestone(text)
+	if m == nil || m.Kind != spec.KindInquiry {
+		return m, err
+	}
+	var errs []error
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if !r.labRecords() {
+		errs = append(errs, errors.New("an inquiry milestone needs the lab tools, which this run's configuration disables (harness.lab_tools): plan a code milestone instead"))
+	}
+	bin, berr := r.ratchetBin()
+	if berr != nil {
+		errs = append(errs, berr)
+	}
+	if k := len(m.Questions); k > 0 && berr == nil {
+		m.Checks = []string{fmt.Sprintf("%s lab verify --milestone %d --questions %d", shellQuote(bin), n, k)}
+	}
+	m.AllowedPaths = []string{lab.Dir}
+	return m, errors.Join(errs...)
 }
 
 // ErrStopped is returned by Loop when the run reaches a phase needing a human
@@ -612,10 +657,15 @@ type promptData struct {
 	// the configured language to propose when nothing calls for another.
 	LabLanguage, LabNotes, LabPreferred string
 	LabGo                               bool
-	MaxConcerns                         int
-	Milestones                          []string
-	Delivered                           string
-	DirectionEvery, DirectionN          int
+	// Inquiry is set for an inquiry milestone; Questions are its questions,
+	// labelled "Q1: ...". InquiryAvailable is set when planners may plan one.
+	Inquiry, InquiryAvailable  bool
+	Questions                  []string
+	MaxQuestions               int
+	MaxConcerns                int
+	Milestones                 []string
+	Delivered                  string
+	DirectionEvery, DirectionN int
 	// Curation.
 	CurationN, MaxHygiene                                      int
 	OutDeadEnds, OutCuration, OutDeclined                      string
@@ -709,6 +759,16 @@ func (r *Run) baseData() promptData {
 	if r.isAssetMilestone() {
 		d.AssetName = r.S.MilestoneAsset
 	}
+	if r.isInquiry() {
+		d.Inquiry = true
+		if m, _ := spec.ParseMilestone(readFile(r.P.Spec(n))); m != nil {
+			for i, q := range m.Questions {
+				d.Questions = append(d.Questions, fmt.Sprintf("Q%d: %s", i+1, q))
+			}
+		}
+	}
+	d.InquiryAvailable = r.labRecords()
+	d.MaxQuestions = spec.MaxQuestions
 	if dr := r.S.Direction; dr != nil {
 		d.DirectionFile = dr.File
 		if r.S.DirectionPending {
@@ -1031,7 +1091,7 @@ func (r *Run) writeTool(file string, content []byte) (string, string, error) {
 	if err := os.WriteFile(file, content, 0o644); err != nil {
 		return "", "", err
 	}
-	bin, err := os.Executable()
+	bin, err := r.ratchetBin()
 	if err != nil {
 		return "", "", err
 	}
@@ -1471,7 +1531,7 @@ func (r *Run) workerExit(res *harness.Result) string {
 
 func (r *Run) stepCheck(ctx context.Context) error {
 	n, a := r.S.Milestone, r.S.Attempt
-	m, err := spec.ParseMilestone(readFile(r.P.Spec(n)))
+	m, err := r.parseMilestone(readFile(r.P.Spec(n)), n)
 	if err != nil {
 		return fmt.Errorf("spec became invalid: %w", err)
 	}
@@ -1636,11 +1696,41 @@ func (r *Run) accept(rev *spec.Review) error {
 		r.S.Notch = sha
 		_ = gitx.UpdateRef(r.S.Workdir, fmt.Sprintf("refs/ratchet/%s/notch/%03d", r.S.ID, n), sha)
 	}
+	if r.isInquiry() {
+		r.S.Notice = strings.TrimSpace(r.S.Notice + "\n" + r.inquiryNotice(n))
+	}
 	r.S.Accepted++
 	r.S.ConsecutiveAbandoned, r.S.ConsecutiveBlocked = 0, 0
 	r.S.Phase = PhasePlan
 	r.ledgerHeadline("accepted", r.acceptedHeadline(), rev.Reason)
 	return r.save()
+}
+
+// inquiryNotice tells the next planner which of an accepted inquiry's
+// questions were settled, by what, and which are still open.
+func (r *Run) inquiryNotice(n int) string {
+	m, _ := spec.ParseMilestone(readFile(r.P.Spec(n)))
+	if m == nil || len(m.Questions) == 0 {
+		return ""
+	}
+	es, err := (&lab.Lab{Workdir: r.S.Workdir}).Notebook()
+	if err != nil {
+		return fmt.Sprintf("Inquiry m%03d (%q) was accepted, but its lab notebook cannot be read: %v", n, r.S.MilestoneTitle, err)
+	}
+	var settled, open []string
+	for i, q := range lab.Questions(es, n, len(m.Questions)) {
+		label := fmt.Sprintf("%s (%s)", q.ID, m.Questions[i])
+		if len(q.Settled) > 0 {
+			settled = append(settled, label+": "+strings.Join(q.Settled, "; "))
+		} else {
+			open = append(open, label)
+		}
+	}
+	b := fmt.Sprintf("Inquiry m%03d (%q) was accepted. Settled: %s.", n, r.S.MilestoneTitle, strings.Join(settled, " | "))
+	if len(open) > 0 {
+		b += " Still open: " + strings.Join(open, " | ") + ". Ask an open question again (in a new inquiry) only if the goal still needs its answer."
+	}
+	return b + " Build on the settled answers, citing them as H<n>."
 }
 
 // block handles a worker that stopped because it needs something outside

@@ -16,7 +16,13 @@ import (
 const (
 	KindCode  = "code"
 	KindAsset = "asset"
+	// KindInquiry settles questions with the lab instead of producing a
+	// deliverable; ratchet generates its checks.
+	KindInquiry = "inquiry"
 )
+
+// MaxQuestions caps an inquiry milestone's questions.
+const MaxQuestions = 3
 
 // Milestone is a planner-written spec.
 type Milestone struct {
@@ -38,14 +44,23 @@ type Milestone struct {
 	// backticked paths under ## Deliverable and glob-free Allowed paths.
 	// One the change leaves untouched is flagged to the reviewer.
 	NamedPaths []string
+	// Questions are an inquiry's numbered questions (Q1 is the first).
+	Questions []string
 }
 
 var listItemRE = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+\S`)
+
+// listMarkerRE is a list item's marker ("- ", "2. ", "3) ").
+var listMarkerRE = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
 
 var assetNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Required sections of a milestone spec, in no particular order.
 var MilestoneSections = []string{"Objective", "Deliverable", "Out of scope", "Checks"}
+
+// InquirySections are those of an inquiry milestone, which has questions
+// instead of a deliverable, and no checks of its own.
+var InquirySections = []string{"Objective", "Questions", "Out of scope"}
 
 // ParseMilestone validates a milestone spec and extracts its title and checks.
 func ParseMilestone(text string) (*Milestone, error) {
@@ -61,7 +76,12 @@ func ParseMilestone(text string) (*Milestone, error) {
 		errs = append(errs, `missing title line starting with "# "`)
 	}
 	secs := sections(text)
-	for _, s := range MilestoneSections {
+	inquiry := strings.ToLower(firstNonEmpty(secs["kind"])) == KindInquiry
+	required := MilestoneSections
+	if inquiry {
+		required = InquirySections
+	}
+	for _, s := range required {
 		body, ok := secs[strings.ToLower(s)]
 		if !ok {
 			errs = append(errs, fmt.Sprintf("missing section %q", "## "+s))
@@ -70,8 +90,26 @@ func ParseMilestone(text string) (*Milestone, error) {
 		}
 	}
 	m.Checks = ChecksBlock(text)
-	if len(m.Checks) == 0 {
+	switch {
+	case inquiry && len(m.Checks) > 0:
+		errs = append(errs, "an inquiry milestone has no checks of its own: ratchet checks that the lab is sound and at least one question is settled. Remove the ```checks block")
+	case inquiry && strings.TrimSpace(secs["deliverable"]) != "":
+		errs = append(errs, "an inquiry milestone settles questions instead of producing a deliverable: remove ## Deliverable (plan a code milestone afterwards to turn the answers into the deliverable)")
+	case !inquiry && len(m.Checks) == 0:
 		errs = append(errs, "no check commands: put at least one shell command in a ```checks fenced block under ## Checks")
+	}
+	if inquiry {
+		for _, l := range lines(secs["questions"]) {
+			if listItemRE.MatchString(l) && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+				m.Questions = append(m.Questions, strings.TrimSpace(listMarkerRE.ReplaceAllString(l, "")))
+			}
+		}
+		switch {
+		case len(m.Questions) == 0 && strings.TrimSpace(secs["questions"]) != "":
+			errs = append(errs, "## Questions must be a numbered list: `1. <question>`")
+		case len(m.Questions) > MaxQuestions:
+			errs = append(errs, fmt.Sprintf("## Questions lists %d; the limit is %d. Ask the most important ones now and the rest in a later inquiry", len(m.Questions), MaxQuestions))
+		}
 	}
 	errs = append(errs, GitProblems(m.Checks, secs["steps"])...)
 	errs = append(errs, CheckProblems(m.Checks)...)
@@ -80,6 +118,8 @@ func ParseMilestone(text string) (*Milestone, error) {
 		k := strings.ToLower(firstNonEmpty(kind))
 		switch {
 		case k == "" || k == KindCode:
+		case k == KindInquiry:
+			m.Kind = KindInquiry
 		case strings.HasPrefix(k, KindAsset):
 			name := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(k, KindAsset), ":")), "`")
 			if !assetNameRE.MatchString(name) {
@@ -87,7 +127,7 @@ func ParseMilestone(text string) (*Milestone, error) {
 			}
 			m.Kind, m.Asset = KindAsset, name
 		default:
-			errs = append(errs, fmt.Sprintf("## Kind must be `code` or `asset: <name>`, got %q", k))
+			errs = append(errs, fmt.Sprintf("## Kind must be `code`, `inquiry` or `asset: <name>`, got %q", k))
 		}
 	}
 	for _, l := range lines(secs["deliverable"]) {
