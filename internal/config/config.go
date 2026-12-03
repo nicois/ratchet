@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -73,9 +74,11 @@ type Harness struct {
 	// EnvUnset removes inherited environment variables (e.g. markers that make
 	// a harness think it is nested inside another agent session).
 	EnvUnset []string `yaml:"env_unset,omitempty"`
-	// ToolsFlag prefixes a role's comma-joined tools list; the result is
-	// spliced in at the "{{.ExtraArgs}}" marker, before extra_args.
-	ToolsFlag string `yaml:"tools_flag,omitempty"`
+	// ToolsArgs is the argv template for a role's tools list: "{{.Tools}}"
+	// renders the comma-joined list. Spliced in at the "{{.ExtraArgs}}"
+	// marker, before extra_args, only for roles with a tools list. []
+	// disables it: the harness's own tool defaults apply.
+	ToolsArgs []string `yaml:"tools_args,omitempty"`
 	// InteractiveCommand is the argv template for `ratchet consult` and
 	// `ratchet refine`, which run a harness attached to the terminal. Unset:
 	// harness.command (or the role's command) without its print-mode flags.
@@ -183,7 +186,7 @@ type Role struct {
 	// ExtraArgs are spliced in at the "{{.ExtraArgs}}" marker, e.g.
 	// ["--model", "qwen3-coder", "--thinking", "low"].
 	ExtraArgs []string `yaml:"extra_args,omitempty"`
-	// Tools limits the harness to these tools (harness.tools_flag). Unset
+	// Tools limits the harness to these tools (harness.tools_args). Unset
 	// takes ratchet's default for the role; an empty list passes no flag, so
 	// the harness's own defaults apply.
 	Tools []string `yaml:"tools"`
@@ -324,7 +327,7 @@ func Default() *Config {
 				"@{{.PromptFile}}",
 			},
 			EnvUnset:  []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"},
-			ToolsFlag: "--tools=",
+			ToolsArgs: []string{"--tools={{.Tools}}"},
 			ValidateTool: &ValidateTool{
 				Name: "ratchet_validate",
 				Args: []string{"-e", "{{.ValidateToolFile}}"},
@@ -392,9 +395,30 @@ var defaultTools = map[string][]string{
 	RoleRefine: readOnlyTools,
 }
 
-// ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role: the
-// tools flag (if the role has a tools list), the validate tool's args
-// (validated roles only), the lab tools' args and its extra_args.
+// ToolsFor is role's full tools list: its own tools plus the validate tool
+// and its lab tools. nil when the role has no tools list (the harness's
+// defaults apply). The template's {{.Tools}} is this list, comma-joined.
+func (c *Config) ToolsFor(role string) []string {
+	r := c.Roles[role]
+	if r == nil || len(r.Tools) == 0 {
+		return nil
+	}
+	tools := slices.Clip(r.Tools)
+	if v := c.ValidateToolFor(role); v != nil && !slices.Contains(tools, v.Name) {
+		tools = append(tools, v.Name)
+	}
+	for _, t := range c.LabToolsFor(role) {
+		if !slices.Contains(tools, t) {
+			tools = append(tools, t)
+		}
+	}
+	return tools
+}
+
+// ArgsFor is what the "{{.ExtraArgs}}" marker expands to for role:
+// harness.tools_args (if the role has a tools list), the validate tool's
+// args (validated roles only), the lab tools' args and its extra_args. The
+// elements are unrendered templates: {{.Tools}} is expanded by the harness.
 func (c *Config) ArgsFor(role string) []string {
 	r := c.Roles[role]
 	if r == nil {
@@ -403,17 +427,8 @@ func (c *Config) ArgsFor(role string) []string {
 	var a []string
 	v := c.ValidateToolFor(role)
 	lab := c.LabToolsFor(role)
-	if len(r.Tools) > 0 && c.Harness.ToolsFlag != "" {
-		tools := slices.Clip(r.Tools)
-		if v != nil && !slices.Contains(tools, v.Name) {
-			tools = append(tools, v.Name)
-		}
-		for _, t := range lab {
-			if !slices.Contains(tools, t) {
-				tools = append(tools, t)
-			}
-		}
-		a = append(a, c.Harness.ToolsFlag+strings.Join(tools, ","))
+	if len(c.ToolsFor(role)) > 0 {
+		a = append(a, c.Harness.ToolsArgs...)
 	}
 	if v != nil {
 		a = append(a, v.Args...)
@@ -483,6 +498,9 @@ func (c *Config) merge(b []byte) error {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	if err := dec.Decode(&over); err != nil && !errors.Is(err, io.EOF) {
+		if strings.Contains(err.Error(), "field tools_flag not found") {
+			return fmt.Errorf("%w (harness.tools_flag is now tools_args, an argv template: tools_flag: \"--tools=\" becomes tools_args: [\"--tools={{.Tools}}\"])", err)
+		}
 		return err
 	}
 	if over.Harness.Command != nil {
@@ -498,8 +516,8 @@ func (c *Config) merge(b []byte) error {
 	if over.Harness.InteractiveCommand != nil {
 		c.Harness.InteractiveCommand = over.Harness.InteractiveCommand
 	}
-	if over.Harness.ToolsFlag != "" {
-		c.Harness.ToolsFlag = over.Harness.ToolsFlag
+	if over.Harness.ToolsArgs != nil {
+		c.Harness.ToolsArgs = over.Harness.ToolsArgs
 	}
 	if over.Harness.ValidateTool != nil {
 		c.Harness.ValidateTool = over.Harness.ValidateTool
@@ -649,6 +667,9 @@ func (c *Config) fill() {
 	}
 }
 
+// toolsRef matches a reference to .Tools inside a template action.
+var toolsRef = regexp.MustCompile(`\{\{-?\s*\.Tools\s*-?\}\}`)
+
 func (c *Config) validate() error {
 	for name := range c.Roles {
 		if _, ok := defaultMaxTime[name]; !ok {
@@ -660,6 +681,9 @@ func (c *Config) validate() error {
 	}
 	if len(c.Harness.Command) == 0 {
 		return errors.New("harness.command is empty")
+	}
+	if a := c.Harness.ToolsArgs; len(a) > 0 && !slices.ContainsFunc(a, toolsRef.MatchString) {
+		return fmt.Errorf("harness.tools_args %q: no element contains {{.Tools}}, so the tools list would never reach the harness", a)
 	}
 	if err := risk.ValidThreshold(c.Limits.DirectionEscalateAt); err != nil {
 		return fmt.Errorf("limits.direction_escalate_at %w", err)

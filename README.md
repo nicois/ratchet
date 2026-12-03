@@ -716,15 +716,18 @@ built-in defaults → `$XDG_CONFIG_HOME/ratchet/config.yaml` (default `~/.config
 harness:
   # argv template used for every role. Elements are Go text/templates over:
   #   .Role .Workdir .RunDir .OutDir .PromptFile .OutputFile .SessionDir .AssetsDir
-  #   .MaxTimeSeconds .Milestone .Attempt .ValidateToolFile .RatchetBin
-  # The element "{{.ExtraArgs}}" expands to the role's tools flag, the validate
+  #   .MaxTimeSeconds .Milestone .Attempt .ValidateToolFile .RatchetBin .Tools
+  # The element "{{.ExtraArgs}}" expands to the role's tools_args, the validate
   # tool's args, then its extra_args (rendered the same way).
   # The same values are exported as RATCHET_ROLE, RATCHET_WORKDIR, RATCHET_RUN_DIR, ...
   command: [omp, -p, --session-dir, "{{.SessionDir}}", --no-title, --cwd, "{{.Workdir}}", --add-dir, "{{.RunDir}}",
             --max-time, "{{.MaxTimeSeconds}}", --auto-approve, "{{.ExtraArgs}}", "@{{.PromptFile}}"]
   env: {}
   env_unset: [CLAUDECODE, CLAUDE_CODE_ENTRYPOINT]
-  tools_flag: "--tools="     # a role's tools list becomes --tools=read,grep,...
+  # argv template for a role's tools list, spliced in at "{{.ExtraArgs}}" only for
+  # roles with one; {{.Tools}} is the comma-joined list (also $RATCHET_TOOLS).
+  # Must reference {{.Tools}}. E.g. [--allowedTools, "{{.Tools}}"]; [] = harness defaults.
+  tools_args: ["--tools={{.Tools}}"]
   # How the harness loads ratchet's validate tool for the roles whose output it
   # validates. The name joins the role's tools list; args are spliced in at
   # "{{.ExtraArgs}}" ({{.ValidateToolFile}} is the omp extension ratchet writes

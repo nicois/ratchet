@@ -20,3 +20,22 @@ func TestRenderExpandsExtraArgs(t *testing.T) {
 		t.Fatal("an unknown field in an extra arg must be an error")
 	}
 }
+
+func TestToolsRenderedAndExported(t *testing.T) {
+	cfg := config.Default()
+	cfg.Harness.LabTools = nil
+	cfg.Harness.ToolsArgs = []string{"--allowedTools", "{{.Tools}}"}
+	cfg.Roles = map[string]*config.Role{config.RoleConsult: {Tools: []string{"read", "grep"}}}
+	cfg.Harness.InteractiveCommand = []string{"h", config.ExtraArgsMarker}
+	got, err := InteractiveArgv(cfg, TemplateData{Role: config.RoleConsult}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, " ") != "h --allowedTools read,grep" {
+		t.Fatalf("%q", got)
+	}
+	d := withTools(cfg, TemplateData{Role: config.RoleConsult})
+	if !strings.Contains(strings.Join(d.env(), "\n"), "RATCHET_TOOLS=read,grep") {
+		t.Fatal("RATCHET_TOOLS not exported")
+	}
+}

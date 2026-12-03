@@ -47,6 +47,10 @@ type TemplateData struct {
 	// definition registers.
 	LabToolFile string
 	LabTools    string
+	// Tools is the role's full tools list, comma-separated (config.ToolsFor:
+	// its tools, the validate tool and its lab tools); harness.tools_args
+	// renders it. Filled in by Run and InteractiveArgv from the config.
+	Tools string
 	// Resume continues the session already in SessionDir: harness.resume_args
 	// are spliced in at the "{{.ExtraArgs}}" marker.
 	Resume bool
@@ -69,6 +73,7 @@ func (d TemplateData) env() []string {
 		"RATCHET_BIN=" + d.RatchetBin,
 		"RATCHET_LAB_TOOL_FILE=" + d.LabToolFile,
 		"RATCHET_LAB_TOOLS=" + d.LabTools,
+		"RATCHET_TOOLS=" + d.Tools,
 	}
 }
 
@@ -203,6 +208,7 @@ func (w *Watchdog) watch(ctx context.Context, stalled *atomic.Bool, cancel func(
 //
 // watch, if non-nil, stops the agent early when it goes quiet.
 func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string, echo io.Writer, wrap func([]string) ([]string, error), watch *Watchdog) (*Result, error) {
+	d = withTools(cfg, d)
 	extra := cfg.ArgsFor(d.Role)
 	if d.Resume {
 		extra = append(slices.Clip(cfg.Harness.ResumeArgs), extra...)
@@ -286,6 +292,7 @@ func Run(ctx context.Context, cfg *config.Config, d TemplateData, logPath string
 // terminal, with the interactive command template. Ctrl-C goes to the
 // harness, not to ratchet.
 func RunInteractive(cfg *config.Config, d TemplateData, wrap func([]string) ([]string, error)) error {
+	d = withTools(cfg, d)
 	argv, err := InteractiveArgv(cfg, d, wrap)
 	if err != nil {
 		return err
@@ -302,6 +309,7 @@ func RunInteractive(cfg *config.Config, d TemplateData, wrap func([]string) ([]s
 
 // InteractiveArgv renders (and wraps) an interactive role's command line.
 func InteractiveArgv(cfg *config.Config, d TemplateData, wrap func([]string) ([]string, error)) ([]string, error) {
+	d = withTools(cfg, d)
 	argv, err := Render(cfg.InteractiveCommandFor(d.Role), cfg.ArgsFor(d.Role), d)
 	if err != nil {
 		return nil, err
@@ -310,6 +318,13 @@ func InteractiveArgv(cfg *config.Config, d TemplateData, wrap func([]string) ([]
 		return wrap(argv)
 	}
 	return argv, nil
+}
+
+// withTools sets d.Tools from the same list config.ArgsFor splices
+// harness.tools_args for, so the two cannot disagree.
+func withTools(cfg *config.Config, d TemplateData) TemplateData {
+	d.Tools = strings.Join(cfg.ToolsFor(d.Role), ",")
+	return d
 }
 
 func buildEnv(cfg *config.Config, role *config.Role, d TemplateData) []string {

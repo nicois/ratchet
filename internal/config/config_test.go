@@ -87,9 +87,54 @@ func TestToolsDefaultsAndOverride(t *testing.T) {
 		RoleWorker:   nil, // workers are unrestricted by default
 	}
 	for role, want := range cases {
-		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
+		if got := expandTools(c, role); strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: got %q want %q", role, got, want)
 		}
+	}
+}
+
+// expandTools is ArgsFor with {{.Tools}} rendered as the harness renders it.
+func expandTools(c *Config, role string) []string {
+	a := c.ArgsFor(role)
+	for i, el := range a {
+		a[i] = strings.ReplaceAll(el, "{{.Tools}}", strings.Join(c.ToolsFor(role), ","))
+	}
+	return a
+}
+
+func TestToolsArgs(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	p := filepath.Join(dir, "c.yaml")
+	// A flag whose value is a separate argument.
+	os.WriteFile(p, []byte("harness:\n  tools_args: [--allowedTools, \"{{ .Tools }}\"]\n"), 0o644)
+	c, _, err := Load(dir, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ArgsFor(RoleConsult); strings.Join(got, " ") != "--allowedTools {{ .Tools }}" {
+		t.Errorf("consult: %q", got)
+	}
+	if got := c.ArgsFor(RoleWorker); strings.Contains(strings.Join(got, " "), "allowedTools") {
+		t.Errorf("worker has no tools list, got %q", got)
+	}
+	// [] disables it.
+	os.WriteFile(p, []byte("harness:\n  tools_args: []\n"), 0o644)
+	if c, _, err = Load(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ArgsFor(RoleConsult); len(got) != 0 {
+		t.Errorf("disabled tools_args still given: %q", got)
+	}
+	// A template that never references the list is a config error.
+	os.WriteFile(p, []byte("harness:\n  tools_args: [--tools=]\n"), 0o644)
+	if _, _, err = Load(dir, p); err == nil || !strings.Contains(err.Error(), "{{.Tools}}") {
+		t.Errorf("tools_args without {{.Tools}}: %v", err)
+	}
+	// The old key names its replacement.
+	os.WriteFile(p, []byte("harness:\n  tools_flag: --tools=\n"), 0o644)
+	if _, _, err = Load(dir, p); err == nil || !strings.Contains(err.Error(), "tools_args") {
+		t.Errorf("tools_flag: %v", err)
 	}
 }
 
@@ -113,7 +158,7 @@ func TestValidateToolArgs(t *testing.T) {
 		RoleConsult: {"--tools=read,grep,glob,bash"},
 	}
 	for role, want := range cases {
-		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
+		if got := expandTools(c, role); strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: got %q want %q", role, got, want)
 		}
 	}
@@ -145,7 +190,7 @@ func TestLabToolArgs(t *testing.T) {
 		RoleConsult: {"--tools=read,grep,glob,bash"},
 	}
 	for role, want := range cases {
-		if got := c.ArgsFor(role); strings.Join(got, " ") != strings.Join(want, " ") {
+		if got := expandTools(c, role); strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: got %q want %q", role, got, want)
 		}
 	}
@@ -187,10 +232,10 @@ func TestCuratorAndConsultDefaults(t *testing.T) {
 	if !c.Limits.CurateEnabled() || c.Roles[RoleCurator].MaxTime.Duration == 0 {
 		t.Fatal("curator defaults")
 	}
-	if got := strings.Join(c.ArgsFor(RoleConsult), " "); got != "--tools=read,grep,glob,bash" {
+	if got := strings.Join(expandTools(c, RoleConsult), " "); got != "--tools=read,grep,glob,bash" {
 		t.Fatalf("consult args: %s", got)
 	}
-	if got := strings.Join(c.ArgsFor(RoleRefine), " "); got != "--tools=read,grep,glob,write,edit" || c.Roles[RoleRefine].MaxTime.Duration != 0 {
+	if got := strings.Join(expandTools(c, RoleRefine), " "); got != "--tools=read,grep,glob,write,edit" || c.Roles[RoleRefine].MaxTime.Duration != 0 {
 		t.Fatalf("refine args: %s", got)
 	}
 }
